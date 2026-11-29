@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <application android:name=".TldrApplication" android:label="@string/app_name" android:icon="@mipmap/tldr_launcher"
+    <application android:name=".TldrApplication" android:label="@string/app_name" android:icon="@mipmap/bulletin_launcher"
         android:theme="@style/AppTheme" android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

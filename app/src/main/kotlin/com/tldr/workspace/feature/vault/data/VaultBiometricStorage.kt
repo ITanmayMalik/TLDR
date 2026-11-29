@@ -26,6 +26,7 @@ internal class VaultBiometricStorage(context: Context, accountId: String, projec
         .joinToString("") { "%02x".format(it.toInt() and 0xff) }
     private val alias = "context.vault.unlock.$scope"
     private val file = AtomicFile(File(context.noBackupFilesDir, "vault-unlock-$scope"))
+    // Existing biometric envelopes authenticate this exact versioned label.
     private val aad = "Context/vault-unlock/1/$scope".toByteArray(Charsets.UTF_8)
 
     /** @return Whether this scope has saved enrollment data and a Keystore entry. */

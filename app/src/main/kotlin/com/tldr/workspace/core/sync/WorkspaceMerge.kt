@@ -92,7 +92,7 @@ internal fun WorkspaceDocument.sameData(other: WorkspaceDocument): Boolean = sam
  * @param local Locally committed value.
  * @param remote Remotely committed value.
  * @param conflict Records a conflicting edit before the local value is chosen.
- * @param keepDeletion Whether a deleted project, task, or sprint may override a competing update.
+ * @param keepDeletion Whether a deleted project, note, task, or sprint may override a competing update.
  * @return Merged value or null for a removed field.
  */
 private fun mergeValue(base: Any?, local: Any?, remote: Any?, keepDeletion: Boolean = false, conflict: () -> Unit): Any? {
@@ -105,7 +105,7 @@ private fun mergeValue(base: Any?, local: Any?, remote: Any?, keepDeletion: Bool
     if (local is JSONObject && remote is JSONObject && (base == null || base is JSONObject)) {
         return JSONObject().apply {
             (remote.keys().asSequence().toSet() + local.keys().asSequence()).forEach { key ->
-                val protectRemoval = key in setOf("projects", "tasks", "sprints")
+                val protectRemoval = key in setOf("projects", "notes", "tasks", "sprints")
                 mergeValue(base?.opt(key), local.opt(key), remote.opt(key), protectRemoval, conflict)?.let { put(key, it) }
             }
         }

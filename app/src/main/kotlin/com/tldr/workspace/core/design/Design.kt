@@ -1,6 +1,7 @@
 package com.tldr.workspace.core.design
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -16,6 +17,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,10 +45,11 @@ internal enum class AppIcon {
     Notes, Work, Drafts, Vault, Back, Add, Switch, Search, Arrow, Import, Appearance,
     Home, Projects, Insights, Activity, Bug, More, Error, Account,
     StatusNotStarted, StatusInProgress, StatusInReview, StatusDone,
+    Share, Delete,
 }
 
 /**
- * Applies Context's selected light or dark palette.
+ * Applies Bulletin's selected light or dark palette.
  * @param mode Device appearance selection.
  * @param content Workspace content.
  */
@@ -239,6 +243,20 @@ internal fun TldrIcon(icon: AppIcon, modifier: Modifier = Modifier) {
                 drawCircle(color, 8f * unit, Offset(12f * unit, 12f * unit), style = Stroke(stroke))
                 drawArc(color, 90f, 180f, true, Offset(7f * unit, 7f * unit), Size(10f * unit, 10f * unit))
             }
+            AppIcon.Share -> {
+                line(8f, 11f, 16f, 6f)
+                line(8f, 13f, 16f, 18f)
+                for ((x, y) in listOf(6f to 12f, 18f to 5f, 18f to 19f)) {
+                    drawCircle(color, 2f * unit, Offset(x * unit, y * unit), style = Stroke(stroke))
+                }
+            }
+            AppIcon.Delete -> {
+                line(5f, 7f, 19f, 7f)
+                line(10f, 4f, 14f, 4f)
+                box(7f, 7f, 10f, 13f)
+                line(10f, 10f, 10f, 17f)
+                line(14f, 10f, 14f, 17f)
+            }
         }
     }
 }
@@ -328,12 +346,16 @@ internal fun MissingPage(back: () -> Unit) {
  * Offers a single radio selection.
  * @param title Option label.
  * @param selected Whether the option is selected.
+ * @param longPress Optional contextual action for this row.
  * @param click Selects the option.
  */
 @Composable
-internal fun SelectableRow(title: String, selected: Boolean, click: () -> Unit) {
+internal fun SelectableRow(title: String, selected: Boolean, longPress: (() -> Unit)? = null, click: () -> Unit) {
+    val interaction = if (longPress == null) Modifier.selectable(selected, role = Role.RadioButton, onClick = click)
+    else Modifier.combinedClickable(role = Role.RadioButton, onClick = click, onLongClick = longPress,
+        onLongClickLabel = "Show actions").semantics { this.selected = selected }
     Row(
-        Modifier.fillMaxWidth().minimumInteractiveComponentSize().selectable(selected, role = Role.RadioButton, onClick = click),
+        Modifier.fillMaxWidth().minimumInteractiveComponentSize().then(interaction),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = null)
@@ -347,13 +369,15 @@ internal fun SelectableRow(title: String, selected: Boolean, click: () -> Unit) 
  * @param title Item title.
  * @param detail Item summary.
  * @param icon Optional leading icon.
+ * @param longPress Opens contextual actions when supplied.
  * @param click Opens the item.
  */
 @Composable
-internal fun EntryCard(title: String, detail: String, icon: AppIcon? = null, click: () -> Unit) {
-    Card(onClick = click, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
+internal fun EntryCard(title: String, detail: String, icon: AppIcon? = null, longPress: (() -> Unit)? = null, click: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().combinedClickable(role = Role.Button, onClick = click, onLongClick = longPress,
+            onLongClickLabel = if (longPress == null) null else "Show actions").padding(16.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             if (icon != null) Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primaryContainer) {
                 Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { TldrIcon(icon) }

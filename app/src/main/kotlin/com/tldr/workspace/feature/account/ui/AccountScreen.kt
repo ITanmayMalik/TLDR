@@ -181,7 +181,7 @@ internal fun AccountPage(
         )
         AccountPrompt.SignOut -> AlertDialog(
             onDismissRequest = close,
-            title = { Text("Sign out of Context?") },
+            title = { Text("Sign out of ${stringResource(R.string.app_name)}?") },
             text = { Text("Changes stay saved on this device. Sign back in with this account to resume syncing.") },
             confirmButton = {
                 TextButton(onClick = { close(); signOut() }, enabled = canSignOut && !authState.busy) { Text("Sign out") }

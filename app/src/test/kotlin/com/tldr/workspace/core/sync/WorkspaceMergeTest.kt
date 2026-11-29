@@ -31,6 +31,17 @@ class WorkspaceMergeTest {
         assertEquals(0, result.conflicts)
     }
 
+    /** An older edit on another device cannot recreate a deleted note or remove a new sibling. */
+    @Test fun keepsNoteDeletionDuringConcurrentEdit() {
+        val base = WorkspaceDocument("""[{"id":"p","notes":[{"id":"old","body":"original"}]}]""", "")
+        val local = WorkspaceDocument("""[{"id":"p","notes":[{"id":"old","body":"edited"},{"id":"new"}]}]""", "")
+        val remote = WorkspaceDocument("""[{"id":"p","notes":[]}]""", "")
+        val result = mergeWorkspace(base, local, remote)
+        val notes = JSONArray(result.document.projects).getJSONObject(0).getJSONArray("notes")
+        assertEquals(1, notes.length())
+        assertEquals("new", notes.getJSONObject(0).getString("id"))
+    }
+
     /** Distinct encrypted envelopes are treated as whole values and reported for archival. */
     @Test fun reportsCompetingVaultEdits() {
         val base = WorkspaceDocument("""[{"id":"p","vault":"baseline envelope"}]""", "")

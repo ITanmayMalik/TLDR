@@ -17,11 +17,11 @@ internal fun JSONObject.readTasks(): List<WorkItem> = items("tasks").objects().m
         record.readWorkStatus(),
         record.value("sprint").ifEmpty { null },
         record.optJSONObject("attachment")?.let { file -> BugAttachment(file.value("id"), file.value("name"), file.value("mime")) },
-        record.optInt("issueNumber", index + 1), record.readIssueDetails(), record.readIssueComments())
+        record.optInt("issueNumber", index + 1), record.readIssueDetails(), record.readIssueComments(), storyPoints(record.opt(STORY_POINTS)))
 }
 
 /**
- * Restores sprint reports with their current open issue totals.
+ * Restores sprint reports with their current open issue and estimate totals.
  * @param tasks Work records in this project.
  * @return Sprint records in their saved order.
  */
@@ -30,7 +30,9 @@ internal fun JSONObject.readSprints(tasks: List<WorkItem>): List<Sprint> {
     val today = LocalDate.now()
     return items("sprints").objects().map { record ->
         val id = record.value("id")
-        val open = assigned[id]?.count { it.status != WorkStatus.Done }
-        Sprint(id, record.value("name"), record.burndown(today, liveRemaining = open))
+        val open = assigned[id]?.filter { it.status != WorkStatus.Done }
+        val points = open.orEmpty().sumOf { it.storyPoints ?: 0 }
+        Sprint(id, record.value("name"), record.burndown(today, liveRemaining = open?.size),
+            record.burndown(today, liveRemaining = points.takeIf { it > 0 || record.has("pointHistory") }, byPoints = true))
     }
 }

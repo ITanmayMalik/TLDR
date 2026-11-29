@@ -32,13 +32,17 @@ import java.time.temporal.ChronoUnit.DAYS
 /**
  * Displays sprint scope, actual work remaining, and the ideal trend.
  * @param data Ideal baseline and dated sprint history.
+ * @param byPoints Whether values represent story points.
+ * @param unestimated Number of open issues without an estimate.
  */
 @Composable
-internal fun SprintBurndown(data: Burndown) {
+internal fun SprintBurndown(data: Burndown, byPoints: Boolean, unestimated: Int = 0) {
     val colors = MaterialTheme.colorScheme
     val latest = data.points.lastOrNull()
     val baseline = data.baseline
     val ideal = baseline?.takeIf { it.remaining > 0 && it.day < data.end }
+    val unit = if (byPoints) "Story points" else "Open issues"
+    val remaining = if (byPoints) "pt remaining" else "open"
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -52,23 +56,29 @@ internal fun SprintBurndown(data: Burndown) {
             Text("Sprint burndown", style = MaterialTheme.typography.titleMedium, modifier = Modifier.headingLabel())
             Text(
                 text = when {
-                    data.scheduled && baseline != null -> "${baseline.remaining} planned · Sprint has not started"
+                    data.scheduled && baseline != null -> "${baseline.remaining} ${if (byPoints) "pt planned" else "planned"} · Sprint has not started"
                     data.scheduled -> "Sprint has not started"
+                    (latest == null || baseline == null) && byPoints -> "No story point history yet"
                     latest == null || baseline == null -> "No sprint progress recorded"
-                    baseline.day == data.start -> "${latest.remaining} open · ${baseline.remaining} at sprint start"
-                    else -> "${latest.remaining} open · ${baseline.remaining} when tracking began"
+                    baseline.day == data.start -> "${latest.remaining} $remaining · ${baseline.remaining} at sprint start"
+                    else -> "${latest.remaining} $remaining · ${baseline.remaining} when tracking began"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
             )
             if (baseline != null && baseline.day > data.start) {
-                Text("Tracking began ${baseline.day.displayDate()}. Earlier counts are unavailable.",
+                Text("Tracking began ${baseline.day.displayDate()}.",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
+            if (byPoints && unestimated > 0) {
+                val issues = if (unestimated == 1) "issue" else "issues"
+                Text("$unestimated open $issues without estimates", style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant)
+            }
             if (latest != null || ideal != null) {
-                BurndownPlot(data, ideal)
+                BurndownPlot(data, ideal, unit)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (latest != null) TrendLegend("Open issues through ${latest.day.displayDate()}", colors.primary)
+                    if (latest != null) TrendLegend("$unit through ${latest.day.displayDate()}", colors.primary)
                     if (ideal != null) TrendLegend("Ideal burndown", colors.outline, dashed = true)
                 }
             }
@@ -80,9 +90,10 @@ internal fun SprintBurndown(data: Burndown) {
  * Plots the full sprint date range with actual data beginning at its first known day.
  * @param data Sprint dates and observed counts.
  * @param ideal Baseline for the guideline, when there is positive work and time left.
+ * @param unit Label for the vertical axis.
  */
 @Composable
-private fun BurndownPlot(data: Burndown, ideal: BurndownPoint?) {
+private fun BurndownPlot(data: Burndown, ideal: BurndownPoint?, unit: String) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.labelSmall
     val labelHeight = with(LocalDensity.current) { style.lineHeight.toDp() }
@@ -92,7 +103,7 @@ private fun BurndownPlot(data: Burndown, ideal: BurndownPoint?) {
     val maximum = step * intervals
     val span = DAYS.between(data.start, data.end).coerceAtLeast(1).toFloat()
 
-    Text("Open issues", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+    Text(unit, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(
             Modifier.height(chartHeight).widthIn(min = 20.dp).clearAndSetSemantics {},

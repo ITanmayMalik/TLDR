@@ -30,14 +30,18 @@ internal fun Transaction.createSprint(projectId: String, name: String, start: Lo
  * @param title Work item title.
  * @param description Work item details.
  * @param actor Display name of the local author.
+ * @param points Optional estimate for a new issue.
  * @return Stable work item ID.
  */
-internal fun Transaction.saveTask(projectId: String, taskId: String?, sprintId: String?, type: WorkType, title: String, description: String, actor: String = ""): String {
+internal fun Transaction.saveTask(
+    projectId: String, taskId: String?, sprintId: String?, type: WorkType, title: String, description: String,
+    actor: String = "", points: Int? = null,
+): String {
     val project = project(projectId)
     val task = taskId?.let { project.items("tasks").requireItem(it) }
     val sprint = sprintId?.let { project.items("sprints").requireItem(it) }
     val changed = task == null || task.value("name") != title.trim() || task.value("description") != description
-    val saved = project.writeTask(task, type.name, sprint, title, description)
+    val saved = project.writeTask(task, type.name, sprint, title, description, points)
     if (changed) project.recordWorkActivity(saved, actor, if (task == null) "created this issue" else "edited the description or title")
     return saved.value("id")
 }

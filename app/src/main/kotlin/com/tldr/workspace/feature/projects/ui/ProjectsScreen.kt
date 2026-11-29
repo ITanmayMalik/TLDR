@@ -1,5 +1,6 @@
 package com.tldr.workspace.feature.projects.ui
 
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tldr.workspace.R
@@ -63,6 +65,8 @@ import java.time.LocalDate
  * @param retryChats Retries loading joined chats.
  * @param joinChat Opens the invite-code dialog.
  * @param openChat Opens an existing shared chat.
+ * @param projectActions Opens actions for an owned project.
+ * @param sharedActions Opens actions for a project joined by invitation.
  * @param create Saves a project with the given name.
  */
 @Composable
@@ -76,6 +80,8 @@ internal fun ProjectsPage(
     retryChats: () -> Unit,
     joinChat: () -> Unit,
     openChat: (String) -> Unit,
+    projectActions: (String) -> Unit,
+    sharedActions: (ChatLink) -> Unit,
     create: (String) -> Unit,
 ) {
     val query = rememberTextFieldState()
@@ -131,7 +137,8 @@ internal fun ProjectsPage(
             if (matchingChats.isNotEmpty()) {
                 item { Text("Shared projects", style = MaterialTheme.typography.titleMedium) }
                 items(matchingChats, key = { "chat:${it.id}" }) { link ->
-                    EntryCard(link.title, "Shared work and chat", AppIcon.Drafts) { openChat(link.id) }
+                    EntryCard(link.title, "Shared work and chat", AppIcon.Drafts,
+                        longPress = { if (!saving) sharedActions(link) }) { openChat(link.id) }
                 }
             }
             when {
@@ -145,7 +152,7 @@ internal fun ProjectsPage(
                     }
                 }
                 else -> items(matching, key = Project::id) { project ->
-                    ProjectCard(project, !saving) { choose(project.id) }
+                    ProjectCard(project, !saving, { projectActions(project.id) }) { choose(project.id) }
                 }
             }
         }
@@ -179,20 +186,23 @@ internal fun ProjectsPage(
  * Shows project content counts and completion for its active sprint.
  * @param project Project displayed in the card.
  * @param enabled Whether the project can be opened.
+ * @param actions Opens the project actions sheet from a long press.
  * @param open Opens the project.
  */
 @Composable
-private fun ProjectCard(project: Project, enabled: Boolean, open: () -> Unit) {
+private fun ProjectCard(project: Project, enabled: Boolean, actions: () -> Unit, open: () -> Unit) {
     val today = LocalDate.now()
     val sprint = project.sprints.firstOrNull { today in it.chart.start..it.chart.end }
     val sprintItems = sprint?.let { active -> project.tasks.filter { it.sprintId == active.id } }.orEmpty()
     val completed = sprintItems.count { it.status == WorkStatus.Done }
 
     Card(
-        onClick = open, enabled = enabled, modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().combinedClickable(enabled = enabled, role = Role.Button, onClick = open,
+            onLongClick = actions, onLongClickLabel = "Show project actions").padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),

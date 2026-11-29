@@ -387,7 +387,7 @@ private fun authMessage(error: Exception): String = when (error) {
             "Try signing in with the method already used for this email."
         "ERROR_WEAK_PASSWORD" -> "Choose a stronger password and try again."
         "ERROR_OPERATION_NOT_ALLOWED", "ERROR_ADMIN_RESTRICTED_OPERATION" ->
-            "This sign-in method is unavailable. Contact the Context administrator."
+            "This sign-in method is unavailable. Contact the workspace administrator."
         else -> "Could not complete this step. Try again."
     }
     else -> "Could not complete this step. Try again."

@@ -8,7 +8,8 @@ internal data class WorkItem(
     val issueNumber: Int = 0,
     val details: IssueDetails = IssueDetails(),
     val comments: List<IssueComment> = emptyList(),
+    val storyPoints: Int? = null,
 )
 internal enum class WorkType { Task, Bug }
 
-internal data class Sprint(val id: String, val title: String, val chart: Burndown)
+internal data class Sprint(val id: String, val title: String, val chart: Burndown, val pointChart: Burndown)

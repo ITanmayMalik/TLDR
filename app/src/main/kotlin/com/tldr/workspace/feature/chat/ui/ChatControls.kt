@@ -3,6 +3,7 @@ package com.tldr.workspace.feature.chat.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -90,6 +91,7 @@ internal fun InviteChatDialog(dismiss: () -> Unit, invite: suspend (String) -> S
     val task = rememberChatTask()
     var code by rememberSaveable { mutableStateOf<String?>(null) }
     var copied by rememberSaveable { mutableStateOf(false) }
+    var shareFailed by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val generated = code
     AlertDialog(
@@ -98,7 +100,7 @@ internal fun InviteChatDialog(dismiss: () -> Unit, invite: suspend (String) -> S
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (generated == null) {
-                    Text("Enter their Context sign-in email.")
+                    Text("Enter their Bulletin sign-in email.")
                     OutlinedTextField(
                         state = address, label = { Text("Teammate email") }, enabled = !task.busy,
                         modifier = Modifier.fillMaxWidth(), lineLimits = TextFieldLineLimits.SingleLine,
@@ -108,6 +110,12 @@ internal fun InviteChatDialog(dismiss: () -> Unit, invite: suspend (String) -> S
                 } else {
                     Text("Share this single-use code privately. It expires in six days. Your teammate can enter it from the Projects menu.")
                     SelectionContainer { Text(generated) }
+                    TextButton(onClick = {
+                        context.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("Bulletin invite", generated))
+                        copied = true
+                    }) { Text(if (copied) "Copied" else "Copy code") }
+                    if (shareFailed) Text("Could not open the share sheet.", color = MaterialTheme.colorScheme.error)
                 }
             }
         },
@@ -120,10 +128,12 @@ internal fun InviteChatDialog(dismiss: () -> Unit, invite: suspend (String) -> S
                 }) { Text("Create invite") }
             } else {
                 TextButton(onClick = {
-                    context.getSystemService(ClipboardManager::class.java)
-                        ?.setPrimaryClip(ClipData.newPlainText("Context invite", generated))
-                    copied = true
-                }) { Text(if (copied) "Copied" else "Copy code") }
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, "Join my project in Bulletin. Open Projects, choose Join chat, and enter this code: $generated")
+                    }
+                    shareFailed = runCatching { context.startActivity(Intent.createChooser(send, null)) }.isFailure
+                }) { Text("Share invite") }
             }
         },
         dismissButton = { TextButton(onClick = dismiss, enabled = !task.busy) { Text(if (generated == null) "Cancel" else "Done") } },

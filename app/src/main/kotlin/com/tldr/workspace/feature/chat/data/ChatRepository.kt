@@ -158,11 +158,25 @@ internal class ChatRepository @Inject constructor(private val access: ProjectAcc
      * @return Participants in display order.
      */
     fun members(spaceId: String): Flow<Result<List<ChatMember>>> =
-        space(spaceId).collection("members").limit(100).observe { documents ->
-            documents.mapNotNull { member ->
-                val name = member.getString("name") ?: return@mapNotNull null
-                ChatMember(member.id, name, member.getBoolean("owner") == true)
-            }.sortedBy { it.name.lowercase() }
+        memberPages(spaceId).map { result -> result.map { members -> members.sortedBy { it.name.lowercase() } } }
+
+    /**
+     * Follows bounded pages of a project's roster and refreshes later pages after membership changes.
+     * @param spaceId Shared chat ID.
+     * @param after Last member on the previous page.
+     * @return Members from this page onward.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun memberPages(spaceId: String, after: DocumentSnapshot? = null): Flow<Result<List<ChatMember>>> =
+        space(spaceId).collection("members").limit(100).let { query ->
+            if (after == null) query else query.startAfter(after)
+        }.observe { it }.flatMapLatest { result ->
+            val documents = result.getOrElse { return@flatMapLatest flowOf(Result.failure(it)) }
+            val members = documents.mapNotNull { member ->
+                member.getString("name")?.let { ChatMember(member.id, it, member.getBoolean("owner") == true) }
+            }
+            if (documents.size < 100) flowOf(Result.success(members))
+            else memberPages(spaceId, documents.last()).map { later -> later.map { members + it } }
         }
 
     /**
@@ -251,6 +265,18 @@ internal class ChatRepository @Inject constructor(private val access: ProjectAcc
     }
 
     /**
+     * Delivers a member's request to the project's current owner in a private conversation.
+     * @param spaceId Shared project ID.
+     * @param uid Signed-in member.
+     * @param body Message to deliver.
+     */
+    suspend fun sendToOwner(spaceId: String, uid: String, body: String) {
+        val owner = checkNotNull(space(spaceId).get(Source.SERVER).await().getString("ownerUid"))
+        val direct = openDirect(spaceId, uid, owner)
+        send(spaceId, direct, uid, body)
+    }
+
+    /**
      * Resolves the metadata document for a shared chat.
      * @param id Shared chat ID.
      * @return Firestore document reference.
@@ -312,7 +338,7 @@ internal fun <T> Query.observe(decode: (List<DocumentSnapshot>) -> T): Flow<Resu
  * @return Firestore membership fields.
  */
 private fun memberRecord(identity: ChatIdentity, owner: Boolean, inviteCode: String?): Map<String, Any?> =
-    mapOf("name" to identity.name.trim().take(120).ifBlank { "Context user" }, "owner" to owner,
+    mapOf("name" to identity.name.trim().take(120).ifBlank { "Bulletin user" }, "owner" to owner,
         "inviteCode" to inviteCode, "joinedAt" to FieldValue.serverTimestamp())
 
 /**

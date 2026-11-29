@@ -17,6 +17,7 @@ internal data class IssueDetails(
     val priority: IssuePriority = IssuePriority.Normal,
     val due: LocalDate? = null,
     val labels: List<String> = emptyList(),
+    val assigneeUid: String = "",
 )
 
 internal data class IssueComment(val id: String, val author: String, val body: String, val at: Instant)
@@ -63,6 +64,7 @@ internal fun JSONObject.readIssueDetails(): IssueDetails = IssueDetails(
     priority = IssuePriority.entries.firstOrNull { it.name == value("priority") } ?: IssuePriority.Normal,
     due = runCatching { LocalDate.parse(value("due")) }.getOrNull(),
     labels = value("labels").split(',').map(String::trim).filter(String::isNotEmpty),
+    assigneeUid = value("assigneeUid"),
 )
 
 /**
@@ -78,11 +80,21 @@ internal fun JSONObject.writeIssueDetails(details: IssueDetails): Boolean {
     )
     if (normalized == readIssueDetails()) return false
     put("assignee", normalized.assignee)
+    if (normalized.assigneeUid.isBlank()) remove("assigneeUid") else put("assigneeUid", normalized.assigneeUid)
     put("priority", normalized.priority.name)
     put("due", normalized.due?.toString().orEmpty())
     put("labels", normalized.labels.joinToString(","))
     return true
 }
+
+/**
+ * Checks account ownership of an assignment, including assignments saved by older app versions.
+ * @param uid Signed-in account ID.
+ * @param legacyName Display name used before assignments stored account IDs.
+ * @return Whether the task is assigned to this account.
+ */
+internal fun IssueDetails.isAssignedTo(uid: String, legacyName: String): Boolean =
+    if (assigneeUid.isNotBlank()) assigneeUid == uid else legacyName.isNotBlank() && assignee.equals(legacyName, ignoreCase = true)
 
 /**
  * Appends a local issue comment.

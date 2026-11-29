@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * Displays Context's rounded, accessible feedback banners with optional Undo and Dismiss actions.
+ * Displays Bulletin's rounded, accessible feedback banners with optional Undo and Dismiss actions.
  * @param state Queue of messages to display.
  * @param modifier Layout and inset handling supplied by the host screen.
  */

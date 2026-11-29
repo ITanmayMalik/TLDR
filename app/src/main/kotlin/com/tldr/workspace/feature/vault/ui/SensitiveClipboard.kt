@@ -13,7 +13,7 @@ import androidx.annotation.MainThread
 import com.tldr.workspace.R
 import java.util.UUID
 
-/** Marks copied secrets as sensitive and clears only the clip created by Context. */
+/** Marks copied secrets as sensitive and clears only the clip created by Bulletin. */
 internal object SensitiveClipboard {
     private const val CLIP_ID = "com.tldr.workspace.clip_id"
     private const val EXPIRY_MS = 30_000L
@@ -46,7 +46,7 @@ internal object SensitiveClipboard {
     }
 
     /**
-     * Clears the expired Context copy when Android permits clipboard access.
+     * Clears the expired vault copy when Android permits clipboard access.
      * @param context Application or foreground Activity context.
      */
     @MainThread

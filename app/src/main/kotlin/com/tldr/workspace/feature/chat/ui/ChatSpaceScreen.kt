@@ -133,7 +133,7 @@ private fun JoinedChat(
                 }
             }
             item {
-                EntryCard("Shared work", "Tasks, sprints, and backlog", AppIcon.Work, openWork)
+                EntryCard("Shared work", "Tasks, sprints, and backlog", AppIcon.Work, click = openWork)
             }
             item {
                 EntryCard("Group chat", if (members.isEmpty()) "Project conversation" else "${members.size} members", AppIcon.Drafts) {

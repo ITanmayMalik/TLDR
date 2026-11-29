@@ -35,7 +35,7 @@ internal class AppearanceStore @Inject constructor(@ApplicationContext context: 
     fun noteAuthor(owner: WorkspaceOwner) = preferences.map { it[authorName(owner)].orEmpty() }
 
     /**
-     * Stores the device's preferred Context appearance.
+     * Stores the device's preferred Bulletin appearance.
      * @param mode Selected light, dark, or system appearance.
      */
     suspend fun setTheme(mode: ThemeMode) {

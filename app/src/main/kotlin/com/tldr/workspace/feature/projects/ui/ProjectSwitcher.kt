@@ -28,11 +28,12 @@ import com.tldr.workspace.ui.SectionRoute
  * @param allProjects Returns to the searchable list.
  * @param quickAction Opens a destination in the current project.
  * @param delete Opens owner deletion confirmation.
+ * @param actions Opens the selected row's contextual actions.
  */
 @Composable
 internal fun ProjectSwitcher(
     projects: List<Project>, selected: Project, dismiss: () -> Unit, choose: (String) -> Unit,
-    allProjects: () -> Unit, quickAction: (NavKey) -> Unit, delete: () -> Unit,
+    allProjects: () -> Unit, quickAction: (NavKey) -> Unit, delete: () -> Unit, actions: (String) -> Unit,
 ) {
     WorkspaceSheet(dismiss) {
         LazyColumn(
@@ -51,7 +52,7 @@ internal fun ProjectSwitcher(
                 }
             }
             items(projects, key = { it.id }) { project ->
-                SelectableRow(project.title, project.id == selected.id) {
+                SelectableRow(project.title, project.id == selected.id, longPress = { actions(project.id) }) {
                     if (project.id == selected.id) dismiss() else choose(project.id)
                 }
             }

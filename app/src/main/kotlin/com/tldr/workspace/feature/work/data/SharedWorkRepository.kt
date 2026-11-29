@@ -2,10 +2,11 @@ package com.tldr.workspace.feature.work.data
 
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.Transaction
 import com.tldr.workspace.core.sync.ContextFirestore
 import com.tldr.workspace.data.WorkStatus
 import com.tldr.workspace.feature.chat.data.observe
+import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +36,8 @@ internal class SharedWorkRepository {
                     if (item.getString("type") == "Bug") WorkType.Bug else WorkType.Task,
                     WorkStatus.entries.firstOrNull { it.storedValue == item.getString("status") } ?: WorkStatus.NotStarted,
                     item.getString("sprintId")?.ifBlank { null },
+                    details = IssueDetails(assigneeUid = item.getString("assigneeUid").orEmpty()),
+                    storyPoints = storyPoints(item.get(STORY_POINTS)),
                 )
             }, documents.lastOrNull()?.takeIf { documents.size.toLong() == PAGE_SIZE })
         }
@@ -63,6 +66,26 @@ internal class SharedWorkRepository {
         }
 
     /**
+     * Observes committed point changes for the sprint currently being viewed.
+     * @param spaceId Shared project ID.
+     * @param sprintId Selected sprint ID.
+     * @return Point contributions before and after each change.
+     */
+    fun pointHistory(spaceId: String, sprintId: String): Flow<Result<List<SharedPointEvent>>> =
+        observePages(null) { cursor ->
+            val query = collection(spaceId, POINT_EVENTS).whereArrayContains("sprints", sprintId).limit(PAGE_SIZE)
+            (if (cursor == null) query else query.startAfter(cursor)).observe { documents ->
+                SharedPage(documents.mapNotNull { record ->
+                    val at = record.getTimestamp("at") ?: return@mapNotNull null
+                    val sprints = record.get("sprints") as? List<*> ?: return@mapNotNull null
+                    SharedPointEvent(Instant.ofEpochSecond(at.seconds, at.nanoseconds.toLong()),
+                        PointScope(sprints[0] as String, checkNotNull(record.getLong("before")).toInt()),
+                        PointScope(sprints[1] as String, checkNotNull(record.getLong("after")).toInt()))
+                }, documents.lastOrNull()?.takeIf { documents.size.toLong() == PAGE_SIZE })
+            }
+        }
+
+    /**
      * Observes each bounded page in order, rebuilding subsequent cursors after changes.
      * @param after Last document on the previous page.
      * @param load Loads one page.
@@ -85,13 +108,27 @@ internal class SharedWorkRepository {
      * @param body Issue description.
      * @param type Task or bug.
      * @param sprintId Optional sprint assignment.
+     * @param points Optional story point estimate.
      */
-    suspend fun addIssue(spaceId: String, uid: String, title: String, body: String, type: WorkType, sprintId: String?) {
+    suspend fun addIssue(spaceId: String, uid: String, title: String, body: String, type: WorkType, sprintId: String?, points: Int? = null) {
         require(title.trim().length in 1..160 && body.length <= 8000)
-        collection(spaceId, "workIssues").document(UUID.randomUUID().toString()).set(mapOf(
+        require(points == null || points in 1..MAX_STORY_POINTS)
+        val issue = collection(spaceId, "workIssues").document(UUID.randomUUID().toString())
+        val fields = mutableMapOf<String, Any?>(
             "title" to title.trim(), "body" to body, "type" to type.name, "status" to WorkStatus.NotStarted.storedValue,
             "sprintId" to sprintId.orEmpty(), "authorUid" to uid, "createdAt" to FieldValue.serverTimestamp(), "deleted" to false,
-        )).await()
+        )
+        if (points != null) fields[STORY_POINTS] = points
+        val scope = fields.pointScope()
+        if (scope.points == 0) issue.set(fields).await()
+        else {
+            val event = collection(spaceId, POINT_EVENTS).document(UUID.randomUUID().toString())
+            fields[POINT_EVENT_ID] = event.id
+            database.runBatch { batch ->
+                batch.set(issue, fields)
+                batch.set(event, pointEventFields(issue.id, PointScope(), scope))
+            }.await()
+        }
     }
 
     /**
@@ -117,7 +154,7 @@ internal class SharedWorkRepository {
      * @param status Destination status.
      */
     suspend fun status(spaceId: String, id: String, status: WorkStatus) {
-        collection(spaceId, "workIssues").document(id).update("status", status.storedValue).await()
+        updatePointScope(spaceId, id, "status", status.storedValue)
     }
 
     /**
@@ -127,7 +164,49 @@ internal class SharedWorkRepository {
      * @param sprintId Destination sprint, or null for backlog.
      */
     suspend fun assign(spaceId: String, id: String, sprintId: String?) {
-        collection(spaceId, "workIssues").document(id).update("sprintId", sprintId.orEmpty()).await()
+        updatePointScope(spaceId, id, "sprintId", sprintId.orEmpty())
+    }
+
+    /**
+     * Sets or clears an issue's estimate and records the effect on remaining sprint work.
+     * @param spaceId Shared project ID.
+     * @param id Issue ID.
+     * @param points Estimate, or null to clear.
+     */
+    suspend fun estimate(spaceId: String, id: String, points: Int?) {
+        require(points == null || points in 1..MAX_STORY_POINTS)
+        updatePointScope(spaceId, id, STORY_POINTS, points?.toLong())
+    }
+
+    /**
+     * Applies a change against the current issue and appends any required event in the same transaction.
+     * @param spaceId Shared project ID.
+     * @param id Issue ID.
+     * @param field Status, sprint assignment, or estimate field.
+     * @param value New stored value.
+     */
+    private suspend fun updatePointScope(spaceId: String, id: String, field: String, value: Any?) {
+        val reference = collection(spaceId, "workIssues").document(id)
+        val eventId = UUID.randomUUID().toString()
+        database.runTransaction { transaction ->
+            val current = checkNotNull(transaction.get(reference).data)
+            check(current["deleted"] == false)
+            if (current[field] != value) {
+                val changes = mapOf(field to value)
+                val event = recordPointEvent(transaction, spaceId, eventId, id, current.pointScope(), (current + changes).pointScope())
+                transaction.update(reference, changes + event)
+            }
+        }.await()
+    }
+
+    /**
+     * Assigns an issue to a current project member or clears its assignment.
+     * @param spaceId Shared project ID.
+     * @param id Issue ID.
+     * @param uid Selected member's account ID, or null to unassign.
+     */
+    suspend fun assignMember(spaceId: String, id: String, uid: String?) {
+        collection(spaceId, "workIssues").document(id).update("assigneeUid", uid.orEmpty()).await()
     }
 
     /**
@@ -138,23 +217,36 @@ internal class SharedWorkRepository {
      */
     suspend fun erase(spaceId: String, id: String, sprint: Boolean) {
         val reference = collection(spaceId, if (sprint) "workSprints" else "workIssues").document(id)
+        val eventId = UUID.randomUUID().toString()
         database.runTransaction { transaction ->
             val current = transaction.get(reference)
             if (current.exists() && current.getBoolean("deleted") == false) {
-                transaction.set(reference, mapOf("deleted" to true))
+                val event = if (sprint) emptyMap() else recordPointEvent(
+                    transaction, spaceId, eventId, id, current.data.orEmpty().pointScope(), PointScope(),
+                )
+                transaction.set(reference, mapOf("deleted" to true) + event)
             }
             Unit
         }.await()
     }
 
     /**
-     * Finds the authenticated owner for deletion requests.
+     * Adds a scope change to an existing issue transaction when the totals change.
+     * @param transaction Atomic issue write.
      * @param spaceId Shared project ID.
-     * @return Owner UID protected by the project's existing membership rules.
+     * @param eventId Stable ID across Firestore transaction attempts.
+     * @param id Issue ID.
+     * @param before Previous contribution.
+     * @param after Updated contribution.
+     * @return Issue fields linking the write to its event.
      */
-    suspend fun ownerUid(spaceId: String): String = checkNotNull(
-        database.collection("contextChatSpaces").document(spaceId).get(Source.SERVER).await().getString("ownerUid"),
-    )
+    private fun recordPointEvent(
+        transaction: Transaction, spaceId: String, eventId: String, id: String, before: PointScope, after: PointScope,
+    ): Map<String, String> {
+        if (before == after) return emptyMap()
+        transaction.set(collection(spaceId, POINT_EVENTS).document(eventId), pointEventFields(id, before, after))
+        return mapOf(POINT_EVENT_ID to eventId)
+    }
 
     /**
      * Creates a bounded query of active records.
@@ -178,3 +270,21 @@ internal class SharedWorkRepository {
 
     private companion object { const val PAGE_SIZE = 100L }
 }
+
+/**
+ * Reads the sprint contribution from shared issue fields.
+ * @return The unfinished estimate assigned to a sprint, if any.
+ */
+private fun Map<String, Any?>.pointScope(): PointScope =
+    pointScope(this["sprintId"] as? String ?: "", this["status"] as? String ?: "Done", storyPoints(this[STORY_POINTS]))
+
+/**
+ * Creates the payload Firestore validates against the actual issue transition.
+ * @param id Changed issue ID.
+ * @param before Previous contribution.
+ * @param after Updated contribution.
+ * @return Event fields with a server timestamp.
+ */
+private fun pointEventFields(id: String, before: PointScope, after: PointScope): Map<String, Any> =
+    mapOf("issueId" to id, "sprints" to listOf(before.sprint, after.sprint), "before" to before.points,
+        "after" to after.points, "at" to FieldValue.serverTimestamp())

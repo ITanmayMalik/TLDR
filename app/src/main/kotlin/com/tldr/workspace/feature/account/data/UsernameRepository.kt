@@ -23,7 +23,7 @@ private val usernameFormat = Regex("[A-Za-z0-9][A-Za-z0-9_]{2,23}")
 internal const val USERNAME_FORMAT_HINT = "Use 3–24 letters, numbers, or underscores, starting with a letter or number."
 
 /**
- * Validates a username and converts it to the spelling used throughout Context.
+ * Validates a username and converts it to the spelling used throughout Bulletin.
  * @param input Username entered by the user.
  * @return Trimmed lowercase username, or null when the input is invalid.
  */

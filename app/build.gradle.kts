@@ -32,8 +32,8 @@ android {
         applicationId = "com.tldr.workspace"
         minSdk = 28
         targetSdk = 37
-        versionCode = 20
-        versionName = "0.3.8"
+        versionCode = 25
+        versionName = "0.3.13"
         resValue("string", "context_version", requireNotNull(versionName))
         resValue("string", "context_google_web_client_id", contextWebClientId)
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -16,12 +16,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tldr.workspace.app.WorkspaceModel
 import com.tldr.workspace.core.design.ActionMenu
 import com.tldr.workspace.core.design.MenuAction
 import com.tldr.workspace.core.design.headingLabel
 import com.tldr.workspace.data.IssuePriority
 import com.tldr.workspace.data.WorkStatus
+import com.tldr.workspace.feature.chat.data.ChatIdentity
+import com.tldr.workspace.feature.chat.data.ChatMember
+import com.tldr.workspace.feature.chat.data.ChatRepository
+import com.tldr.workspace.feature.chat.data.projectChatId
 import com.tldr.workspace.feature.projects.data.Project
 import com.tldr.workspace.feature.work.data.IssueDetails
 import com.tldr.workspace.feature.work.data.Sprint
@@ -34,6 +39,7 @@ import com.tldr.workspace.feature.work.data.issueKey
 import com.tldr.workspace.feature.work.data.issuePrefix
 import com.tldr.workspace.feature.work.data.saveIssueDetails
 import com.tldr.workspace.feature.work.data.saveTask
+import com.tldr.workspace.feature.work.data.estimateTask
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -47,14 +53,18 @@ import java.time.format.FormatStyle
  * @param model Workspace write operations.
  * @param saving Whether another write is pending.
  * @param actor Local display name for edits and comments.
+ * @param identity Signed-in project owner.
+ * @param chat Source of the project's invited members.
  * @param afterDelete Returns to the issue list after the owner deletes it.
  */
 @Composable
 internal fun IssuePage(
-    project: Project, issue: WorkItem, model: WorkspaceModel, saving: Boolean, actor: String, afterDelete: () -> Unit,
+    project: Project, issue: WorkItem, model: WorkspaceModel, saving: Boolean, actor: String,
+    identity: ChatIdentity, chat: ChatRepository, afterDelete: () -> Unit,
 ) {
     var editing by rememberSaveable { mutableStateOf(false) }
     var editingFields by rememberSaveable { mutableStateOf(false) }
+    var editingPoints by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     val comment = rememberTextFieldState()
     val context = LocalContext.current
@@ -102,6 +112,9 @@ internal fun IssuePage(
                 item {
                     IssueSection("Details") {
                         IssueField("Assignee", issue.details.assignee.ifBlank { "Unassigned" })
+                        OutlinedButton(onClick = { editingPoints = true }, enabled = !saving) {
+                            Text("Story points · ${issue.storyPoints ?: "Unestimated"}")
+                        }
                         IssueField("Priority", issue.details.priority.name)
                         IssueField("Due date", issue.details.due?.displayDate() ?: "No due date")
                         IssueField("Labels", issue.details.labels.joinToString(" · ").ifBlank { "No labels" })
@@ -142,10 +155,13 @@ internal fun IssuePage(
             }
         }
     }
-    if (editing) TaskDialog(issue, saving, { editing = false }) { title, description ->
+    if (editing) TaskDialog(issue, saving, { editing = false }) { title, description, _ ->
         model.save({ saveTask(project.id, issue.id, issue.sprintId, issue.type, title, description, actor) }) { editing = false }
     }
-    if (editingFields) IssueDetailsDialog(issue.details, saving, { editingFields = false }) { details ->
+    if (editingPoints) StoryPointsDialog(issue.storyPoints, saving, { editingPoints = false }) { points ->
+        model.save({ estimateTask(project.id, issue.id, points, actor) }) { editingPoints = false }
+    }
+    if (editingFields) IssueDetailsDialog(project.id, issue.details, identity, chat, saving, { editingFields = false }) { details ->
         model.save({ saveIssueDetails(project.id, issue.id, details, actor) }) { editingFields = false }
     }
     if (deleting) WorkRemovalDialog("task", issue.title, true, saving, { deleting = false }) {
@@ -183,14 +199,39 @@ private fun IssueField(label: String, value: String) {
 
 /**
  * Collects issue metadata in one form.
+ * @param projectId ID of the private project.
  * @param current Saved issue details.
+ * @param identity Signed-in owner, available even for projects without chat.
+ * @param chat Source of the project's live membership.
  * @param saving Whether a save is pending.
  * @param close Closes the form.
  * @param submit Receives the edited issue details.
  */
 @Composable
-private fun IssueDetailsDialog(current: IssueDetails, saving: Boolean, close: () -> Unit, submit: (IssueDetails) -> Unit) {
-    val assignee = rememberTextFieldState(current.assignee)
+private fun IssueDetailsDialog(
+    projectId: String, current: IssueDetails, identity: ChatIdentity, chat: ChatRepository,
+    saving: Boolean, close: () -> Unit, submit: (IssueDetails) -> Unit,
+) {
+    val space = projectChatId(identity.uid, projectId)
+    val link by remember(chat, identity.uid, space) { chat.link(identity.uid, space) }.collectAsStateWithLifecycle(null)
+    val shared = link?.getOrNull() != null
+    val roster = if (shared) {
+        val members by remember(chat, space) { chat.members(space) }.collectAsStateWithLifecycle(null)
+        members
+    } else null
+    val self = ChatMember(identity.uid, identity.name, true)
+    val available = listOf(self) + roster?.getOrNull().orEmpty().filterNot { it.uid == identity.uid }
+    val rosterMessage = when {
+        link?.isFailure == true || roster?.isFailure == true -> "Could not load project members."
+        link == null || (shared && roster == null) -> "Loading project members…"
+        else -> null
+    }
+    var assigneeUid by rememberSaveable { mutableStateOf(current.assigneeUid) }
+    var assigneeName by rememberSaveable { mutableStateOf(current.assignee) }
+    var assignmentChanged by rememberSaveable { mutableStateOf(false) }
+    val assignee = current.copy(assignee = assigneeName, assigneeUid = assigneeUid)
+    val selectedMember = available.firstOrNull { it.uid == assigneeUid }
+    val canSaveAssignment = !assignmentChanged || assigneeUid.isBlank() || selectedMember != null
     val labels = rememberTextFieldState(current.labels.joinToString(", "))
     var priority by rememberSaveable { mutableStateOf(current.priority) }
     var dueDay by rememberSaveable { mutableStateOf(current.due?.toEpochDay()) }
@@ -200,7 +241,12 @@ private fun IssueDetailsDialog(current: IssueDetails, saving: Boolean, close: ()
         title = { Text("Edit issue details") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                BoardField("Assignee", assignee, saving, singleLine = true)
+                AssigneeDropdown(available, identity.uid, selectedMember?.name
+                    ?: assignee.assigneeLabel(available.takeIf { rosterMessage == null }), !saving, rosterMessage) { member ->
+                    assigneeUid = member?.uid.orEmpty()
+                    assigneeName = member?.name.orEmpty()
+                    assignmentChanged = true
+                }
                 BoardMenu("Priority · ${priority.name}", IssuePriority.entries.map { it.name }, !saving) {
                     priority = IssuePriority.entries[it]
                 }
@@ -210,8 +256,9 @@ private fun IssueDetailsDialog(current: IssueDetails, saving: Boolean, close: ()
             }
         },
         confirmButton = {
-            TextButton(enabled = !saving, onClick = {
-                submit(IssueDetails(assignee.text.toString(), priority, due, labels.text.toString().split(',')))
+            TextButton(enabled = !saving && canSaveAssignment, onClick = {
+                submit(assignee.copy(assignee = selectedMember?.name ?: assigneeName,
+                    priority = priority, due = due, labels = labels.text.toString().split(',')))
             }) { Text("Save details") }
         },
         dismissButton = { TextButton(onClick = close, enabled = !saving) { Text("Cancel") } },

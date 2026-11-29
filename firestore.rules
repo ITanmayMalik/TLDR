@@ -203,9 +203,45 @@ service cloud.firestore {
       }
 
       function issueShape(data) {
-        return data.keys().hasOnly(['title', 'body', 'type', 'status', 'sprintId', 'createdAt', 'authorUid', 'deleted'])
+        let points = data.get('storyPoints', null);
+        return data.keys().hasOnly(['title', 'body', 'type', 'status', 'sprintId', 'createdAt', 'authorUid', 'deleted', 'assigneeUid',
+            'storyPoints', 'pointEventId'])
           && sizedText(data.title, 160) && data.body is string && data.body.size() <= 8000
-          && data.type in ['Task', 'Bug'] && workStatus(data.status) && data.deleted == false;
+          && data.type in ['Task', 'Bug'] && workStatus(data.status) && data.deleted == false
+          && (points == null || (points is int && points >= 1 && points <= 999));
+      }
+
+      function pointScope(data) {
+        let sprint = data.get('sprintId', '');
+        let points = data.get('storyPoints', null);
+        return data.get('deleted', true) || data.get('status', 'Done') == 'Done' || sprint == '' || points == null
+          ? { 'sprint': '', 'points': 0 }
+          : { 'sprint': sprint, 'points': points };
+      }
+
+      function pointEventPath(eventId) {
+        return /databases/$(database)/documents/contextChatSpaces/$(spaceId)/workPointEvents/$(eventId);
+      }
+
+      function workIssuePath(issueId) {
+        return /databases/$(database)/documents/contextChatSpaces/$(spaceId)/workIssues/$(issueId);
+      }
+
+      function matchesPointChange(issueId, previous, next) {
+        let before = pointScope(previous);
+        let after = pointScope(next);
+        let previousEvent = previous.get('pointEventId', '');
+        let event = next.get('pointEventId', '');
+        return before == after
+          ? event == (next.deleted ? '' : previousEvent)
+          : revision(event) && event != previousEvent && getAfter(pointEventPath(event)).data == {
+            'issueId': issueId, 'sprints': [before.sprint, after.sprint], 'before': before.points,
+            'after': after.points, 'at': request.time
+          };
+      }
+
+      function validAssignee(uid) {
+        return uid == '' || (uid is string && uid.matches('[A-Za-z0-9_-]{1,128}') && exists(memberPath(spaceId, uid)));
       }
 
       function eraseWorkRecord() {
@@ -218,11 +254,27 @@ service cloud.firestore {
         allow list: if chatMember(spaceId) && request.query.limit <= 100 && resource.data.deleted == false;
         allow create: if chatMember(spaceId) && revision(issueId) && issueShape(request.resource.data)
           && owns(request.resource.data.authorUid) && request.resource.data.createdAt == request.time
-          && assignedSprint(request.resource.data.sprintId);
-        allow update: if eraseWorkRecord() || (chatMember(spaceId) && resource.data.deleted == false
+          && assignedSprint(request.resource.data.sprintId)
+          && validAssignee(request.resource.data.get('assigneeUid', ''))
+          && matchesPointChange(issueId, {}, request.resource.data);
+        allow update: if (chatOwner(spaceId) && resource.data.deleted == false
+          && request.resource.data.keys().hasOnly(['deleted', 'pointEventId'])
+          && request.resource.data.deleted == true && matchesPointChange(issueId, resource.data, request.resource.data))
+          || (chatMember(spaceId) && resource.data.deleted == false
           && issueShape(request.resource.data)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'body', 'status', 'sprintId'])
-          && (request.resource.data.sprintId == resource.data.sprintId || assignedSprint(request.resource.data.sprintId)));
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'body', 'status', 'sprintId',
+            'assigneeUid', 'storyPoints', 'pointEventId'])
+          && (request.resource.data.get('assigneeUid', '') == resource.data.get('assigneeUid', '')
+            || validAssignee(request.resource.data.get('assigneeUid', '')))
+          && (request.resource.data.sprintId == resource.data.sprintId || assignedSprint(request.resource.data.sprintId))
+          && matchesPointChange(issueId, resource.data, request.resource.data));
+      }
+
+      match /workPointEvents/{eventId} {
+        allow list: if chatMember(spaceId) && request.query.limit <= 100;
+        allow create: if chatMember(spaceId) && revision(eventId) && revision(request.resource.data.issueId)
+          && request.resource.data.at == request.time
+          && getAfter(workIssuePath(request.resource.data.issueId)).data.get('pointEventId', '') == eventId;
       }
 
       match /workSprints/{sprintId} {

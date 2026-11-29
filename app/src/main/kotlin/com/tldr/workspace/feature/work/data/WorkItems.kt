@@ -4,6 +4,7 @@ import com.tldr.workspace.core.workspace.item
 import com.tldr.workspace.core.workspace.items
 import com.tldr.workspace.core.workspace.objects
 import com.tldr.workspace.core.workspace.value
+import com.tldr.workspace.data.WorkStatus
 import java.time.LocalDate
 import org.json.JSONObject
 
@@ -29,14 +30,19 @@ internal fun JSONObject.addSprint(name: String, start: LocalDate, end: LocalDate
  * @param sprint Sprint assignment, or null for the backlog.
  * @param title Display title of the work item.
  * @param description Details of the task or reproduction steps for a bug.
+ * @param points Optional estimate for a new issue.
  * @return The newly saved or updated work item.
  */
-internal fun JSONObject.writeTask(task: JSONObject?, type: String, sprint: JSONObject?, title: String, description: String): JSONObject {
+internal fun JSONObject.writeTask(
+    task: JSONObject?, type: String, sprint: JSONObject?, title: String, description: String, points: Int? = null,
+): JSONObject {
+    require(points == null || points in 1..MAX_STORY_POINTS)
     val entry = task ?: item(title.trim())
     entry.put("name", title.trim()).put("description", description)
     if (task == null) {
         val sprintId = sprint.value("id")
         entry.put("type", type).put("status", "Not started").put("sprint", sprintId)
+        entry.put(STORY_POINTS, points)
         val tasks = items("tasks")
         val lastIssue = tasks.objects().mapIndexed { index, item -> item.optInt("issueNumber", index + 1) }
             .maxOrNull() ?: 0
@@ -80,36 +86,57 @@ internal fun JSONObject.moveTask(task: JSONObject, sprint: JSONObject?, today: L
 }
 
 /**
- * Records the latest count of unfinished work for a day through the sprint end.
+ * Records remaining work for a day through the sprint end.
  *
  * @param sprintId Identifier of the affected sprint, or an empty string for backlog work.
  * @param today Date of the work change.
+ * @param pointsOnly Whether the mutation only affects estimates.
  */
-internal fun JSONObject.recordProgress(sprintId: String, today: LocalDate = LocalDate.now()) {
+internal fun JSONObject.recordProgress(sprintId: String, today: LocalDate = LocalDate.now(), pointsOnly: Boolean = false) {
     val sprint = findSprint(sprintId) ?: return
     if (today > LocalDate.parse(sprint.value("end"))) return
-    val history = sprint.optJSONObject("history") ?: JSONObject().also { sprint.put("history", it) }
-    history.put(today.toString(), remainingIn(sprintId))
+    val open = openIssues(sprintId)
+    if (!pointsOnly) sprint.progressObject("history").put(today.toString(), open.size)
+    val points = open.sumOf { storyPoints(it.opt(STORY_POINTS)) ?: 0 }
+    if (points > 0 || sprint.has("pointHistory")) sprint.progressObject("pointHistory").put(today.toString(), points)
 }
 
 /**
- * Retains the count before a reduction can overwrite that day's history entry.
+ * Retains the remaining work before a reduction can overwrite the day's history.
  * @param sprintId Sprint losing unfinished work.
  * @param today Date of the change.
+ * @param pointsOnly Whether the mutation only affects estimates.
  */
-internal fun JSONObject.captureProgressBeforeReduction(sprintId: String, today: LocalDate) {
+internal fun JSONObject.captureProgressBeforeReduction(sprintId: String, today: LocalDate, pointsOnly: Boolean = false) {
     val sprint = findSprint(sprintId) ?: return
     val start = LocalDate.parse(sprint.value("start"))
     if (today !in start..LocalDate.parse(sprint.value("end"))) return
     val day = today.toString()
-    val remaining = remainingIn(sprintId)
-    val peaks = sprint.optJSONObject("dailyPeaks") ?: JSONObject().also { sprint.put("dailyPeaks", it) }
+    val open = openIssues(sprintId)
+    if (!pointsOnly) sprint.capturePeak(day, today == start, open.size, "history", "dailyPeaks", "openingScope")
+    val points = open.sumOf { storyPoints(it.opt(STORY_POINTS)) ?: 0 }
+    if (points > 0) sprint.capturePeak(day, today == start, points, "pointHistory", "pointDailyPeaks", "pointOpeningScope")
+}
+
+/**
+ * Stores the peak and first-day baseline for a sprint metric.
+ * @param day ISO date of the observation.
+ * @param firstDay Whether the observation is on the first sprint day.
+ * @param remaining Work remaining before the change.
+ * @param historyKey Field with previous daily snapshots.
+ * @param peaksKey Field with peaks for each day.
+ * @param openingKey Field with the first day's baseline.
+ */
+private fun JSONObject.capturePeak(
+    day: String, firstDay: Boolean, remaining: Int, historyKey: String, peaksKey: String, openingKey: String,
+) {
+    val peaks = progressObject(peaksKey)
     if (remaining > peaks.optInt(day)) peaks.put(day, remaining)
-    if (today == start && !sprint.has("openingScope")) {
-        val beforeStart = sprint.optJSONObject("history")?.let { history ->
+    if (firstDay && !has(openingKey)) {
+        val beforeStart = optJSONObject(historyKey)?.let { history ->
             history.keys().asSequence().filter { it < day }.maxOrNull()?.let(history::optInt)
         } ?: 0
-        sprint.put("openingScope", maxOf(beforeStart, remaining))
+        put(openingKey, maxOf(beforeStart, remaining))
     }
 }
 
@@ -122,9 +149,16 @@ private fun JSONObject.findSprint(sprintId: String): JSONObject? =
     if (sprintId.isEmpty()) null else items("sprints").objects().firstOrNull { it.value("id") == sprintId }
 
 /**
- * Counts unfinished issues in a sprint.
- * @param sprintId Sprint assignment to count.
- * @return Number of issues whose workflow status is open.
+ * Gets or initializes a sprint metric's daily records.
+ * @param key History or peak field.
+ * @return The nested JSON object.
  */
-private fun JSONObject.remainingIn(sprintId: String): Int =
-    items("tasks").objects().count { it.value("sprint") == sprintId && it.value("status") != "Done" }
+private fun JSONObject.progressObject(key: String): JSONObject = optJSONObject(key) ?: JSONObject().also { put(key, it) }
+
+/**
+ * Finds the unfinished issues that contribute to a sprint's metrics.
+ * @param sprintId Sprint assignment to match.
+ * @return The sprint's open issue records.
+ */
+private fun JSONObject.openIssues(sprintId: String): List<JSONObject> =
+    items("tasks").objects().filter { it.value("sprint") == sprintId && it.readWorkStatus() != WorkStatus.Done }

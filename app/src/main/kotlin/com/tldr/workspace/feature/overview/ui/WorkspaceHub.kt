@@ -30,6 +30,7 @@ import com.tldr.workspace.feature.work.data.WorkActivity
 import com.tldr.workspace.feature.work.data.WorkItem
 import com.tldr.workspace.feature.work.data.issueKey
 import com.tldr.workspace.feature.work.data.issuePrefix
+import com.tldr.workspace.feature.work.data.isAssignedTo
 import com.tldr.workspace.feature.work.data.matchesIssueQuery
 import com.tldr.workspace.feature.work.ui.BoardMenu
 import com.tldr.workspace.feature.work.ui.WorkIndicators
@@ -44,17 +45,19 @@ private data class ProjectEvent(val item: ProjectIssue, val event: WorkActivity)
  * Presents workspace-wide issue search, dashboard, activity, and project shortcuts.
  * @param tab Selected workspace destination.
  * @param projects Projects saved on this device.
+ * @param accountUid Signed-in account for assignments.
  * @param actor Local display name used by assignment filters.
  * @param recentProjects IDs of projects opened during this session.
  * @param openProject Opens a project in its requested work view or Notes by default.
  * @param openIssue Opens an issue in its project.
+ * @param projectActions Shows actions for a project card.
  * @param showProjects Switches to the project browser.
  * @param showAllWork Switches to the workspace issue list.
  */
 @Composable
 internal fun WorkspaceHub(
-    tab: HubTab, projects: List<Project>, actor: String, recentProjects: List<String>,
-    openProject: (String, WorkView?) -> Unit, openIssue: (String, String) -> Unit,
+    tab: HubTab, projects: List<Project>, accountUid: String, actor: String, recentProjects: List<String>,
+    openProject: (String, WorkView?) -> Unit, openIssue: (String, String) -> Unit, projectActions: (String) -> Unit,
     showProjects: () -> Unit, showAllWork: () -> Unit,
 ) {
     val query = rememberTextFieldState()
@@ -70,9 +73,9 @@ internal fun WorkspaceHub(
             }
         }.sortedByDescending { it.event.at }
     }
-    val assignments = remember(issues, actor) {
-        if (actor.isBlank()) emptyList() else issues.filter {
-            it.issue.status != WorkStatus.Done && it.issue.details.assignee.equals(actor, ignoreCase = true)
+    val assignments = remember(issues, accountUid, actor) {
+        issues.filter {
+            it.issue.status != WorkStatus.Done && it.issue.details.isAssignedTo(accountUid, actor)
         }
     }
     val search = query.text.toString().trim()
@@ -101,7 +104,8 @@ internal fun WorkspaceHub(
                         items(projectMatches, key = { "project-${it.id}" }) { project ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.weight(1f)) {
-                                    EntryCard(project.title, "${project.notes.size} notes · ${project.tasks.size} issues", AppIcon.Projects) {
+                                    EntryCard(project.title, "${project.notes.size} notes · ${project.tasks.size} issues", AppIcon.Projects,
+                                        longPress = { projectActions(project.id) }) {
                                         openProject(project.id, null)
                                     }
                                 }
@@ -123,7 +127,8 @@ internal fun WorkspaceHub(
                             EmptyPanel("No projects yet", "Open the demo or create a project.", "Browse projects", showProjects)
                         }
                         items(projectOrder.take(4), key = { it.id }) { project ->
-                            EntryCard(project.title, "${project.notes.size} notes · ${project.tasks.size} issues", AppIcon.Projects) {
+                            EntryCard(project.title, "${project.notes.size} notes · ${project.tasks.size} issues", AppIcon.Projects,
+                                longPress = { projectActions(project.id) }) {
                                 openProject(project.id, null)
                             }
                         }
@@ -138,7 +143,7 @@ internal fun WorkspaceHub(
                     item {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterChip(openOnly, { openOnly = !openOnly }, { Text("Open only") })
-                            if (actor.isNotBlank()) FilterChip(mineOnly, { mineOnly = !mineOnly }, { Text("Assigned to me") })
+                            FilterChip(mineOnly, { mineOnly = !mineOnly }, { Text("Assigned to me") })
                             if (projects.size > 1) {
                                 val project = projects.firstOrNull { it.id == selectedProject }
                                 BoardMenu(project?.title ?: "All projects", listOf("All projects") + projects.map { it.title }, true) {
@@ -149,7 +154,7 @@ internal fun WorkspaceHub(
                     }
                     val matching = issues.filter {
                         (!openOnly || it.issue.status != WorkStatus.Done) &&
-                            (!mineOnly || actor.isBlank() || it.issue.details.assignee.equals(actor, ignoreCase = true)) &&
+                            (!mineOnly || it.issue.details.isAssignedTo(accountUid, actor)) &&
                             (selectedProject == null || it.project.id == selectedProject) &&
                             it.issue.matchesIssueQuery(search, it.project.issuePrefix())
                     }
@@ -166,9 +171,7 @@ internal fun WorkspaceHub(
                     item { StatusBreakdown("Workspace overview", issues.map { it.issue }) }
                     item { HubHeading("Assigned to me", "All work", showAllWork) }
                     if (assignments.isEmpty()) item {
-                        EmptyPanel("No open assignments",
-                            if (actor.isBlank()) "Set a display name in Workspace settings to match the assignee field."
-                            else "Open issues assigned to $actor will appear here.")
+                        EmptyPanel("No open assignments", "Open issues assigned to you will appear here.")
                     }
                     items(assignments, key = { "${it.project.id}-${it.issue.id}" }) { HubIssue(it, pick) }
                     if (projects.any { it.sprints.isNotEmpty() }) item { HubHeading("Sprint reports") }
@@ -266,7 +269,8 @@ internal fun WorkListRow(issue: WorkItem, key: String, context: String, open: ()
             WorkIndicators(issue.status, issue.type)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(issue.title, style = MaterialTheme.typography.titleSmall, overflow = TextOverflow.Ellipsis, maxLines = 2)
-                Text(listOf(key, context).filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.labelMedium,
+                Text(listOfNotNull(key, context.takeIf(String::isNotBlank), issue.storyPoints?.let { "$it pts" }).joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, overflow = TextOverflow.Ellipsis, maxLines = 1)
             }
             TldrIcon(AppIcon.Arrow)

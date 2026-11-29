@@ -1,6 +1,6 @@
-# Context for Android
+# Bulletin for Android
 
-Context is a Kotlin and Jetpack Compose workspace for project notes, work items, group chats, direct messages, and encrypted secrets. The Android build uses application ID `com.tldr.workspace` and supports Android 9 and later.
+Bulletin is a Kotlin and Jetpack Compose workspace for project notes, work items, group chats, direct messages, and encrypted secrets. The Android build uses application ID `com.tldr.workspace` and supports Android 9 and later.
 
 ## Build and test
 
@@ -34,11 +34,11 @@ Issue status and sprint changes appear immediately. **Undo** is available after 
 - **UI:** Material 3 components, typed Navigation 3 destinations, and lifecycle-aware ViewModels. Appearance can follow the system or use an explicit Light or Dark setting. Compose hosts a native text selection view where exact UTF-16 anchors are required.
 - **Data:** Hilt provides an account-scoped workspace repository. The repository serializes mutations and writes them via Room before syncing. The app migrates the original `workspace.json` and retains the source for recovery. Device appearance is saved in DataStore.
 - **Notes and work:** Project and note search, folder paths, Markdown reading, selectable comments and replies, file import from DOCX/HTML/UTF-8 text/Markdown, and optional Android dictation. Backlog and sprint items support quick status changes, burndown charts, and device-populated bug reports from shared images or detected stack traces.
-- **Vault:** The local envelope uses PBKDF2-HMAC-SHA256 with 600,000 iterations and AES-256-GCM with a 96-bit random IV and 128-bit tag. Existing encrypted vaults and transfers retain their format. Unlock the vault with its password, then select **Set up biometric unlock**. Android Keystore releases a vault key for that account and project after a strong biometric check on the same device. The password remains available for unlocking and is required to edit or import secrets. Vault fields are ephemeral. Clipboard clearing retries when Android next gives Context clipboard access. The demo vault contains sample values only.
+- **Vault:** The local envelope uses PBKDF2-HMAC-SHA256 with 600,000 iterations and AES-256-GCM with a 96-bit random IV and 128-bit tag. Existing encrypted vaults and transfers retain their format. Unlock the vault with its password, then select **Set up biometric unlock**. Android Keystore releases a vault key for that account and project after a strong biometric check on the same device. The password remains available for unlocking and is required to edit or import secrets. Vault fields are ephemeral. Clipboard clearing retries when Android next gives Bulletin clipboard access. The demo vault contains sample values only.
 
 ## Firebase Authentication
 
-The Android client uses Firebase project `context-haveitall`. To sign up with email, enter a username, email address, and password. Context claims your username after you verify your address and enroll an authenticator. With Google, choose a username after signing in for the first time. Existing accounts choose a username once. Usernames are permanent, stored in lowercase, and unique across Context. Existing on-device data belongs to the first account that completes sign-in on that device. Later accounts open separate local workspaces.
+The Android client uses Firebase project `context-haveitall`. To sign up with email, enter a username, email address, and password. Bulletin claims your username after you verify your address and enroll an authenticator. With Google, choose a username after signing in for the first time. Existing accounts choose a username once. Usernames are permanent, stored in lowercase, and unique across Bulletin. Existing on-device data belongs to the first account that completes sign-in on that device. Later accounts open separate local workspaces.
 
 Fetch the registered Android configuration when setting up a new checkout:
 
@@ -66,11 +66,17 @@ Open a project's **Chat** tab and choose **Enable chat**. The owner can create a
 
 Current membership gates group access. Only the two members of a DM can read it. The project owner can remove members from **Chat actions → Members**. Existing private drafts remain available under **Chat actions → Saved drafts**, where they can be copied into a conversation. The live view reads 40 messages at a time and loads earlier pages on demand.
 
-The account that owns and invites members to a project is the only one that can delete it or remove its shared issues and sprints. Members can send the owner a DM using **Ask owner to delete**. Deleting a sprint returns its issues to the backlog. Owners confirm project deletion by typing its exact name. Context records the closure in Firebase, revokes member access and pending invites, and removes the owner's private workspace copy. The closure record prevents reopening a previously deleted project, while old backend documents and backups follow existing retention.
+Use the **Assignee** dropdown on shared issues or in **Edit details** on a private issue. The dropdown lists current project members and includes **Unassigned**. Shared assignments sync with the board, and Firebase checks that a new assignee is a current member.
+
+Set **Story points** when creating a task or from its details. Leave the field blank for unestimated work. Sprint **Reports** show remaining points as tasks are completed, reopened, or moved and as estimates change. Private reports also offer **Issue count** for earlier history. Shared reports use server time and UTC dates so teammates see the same trend.
+
+Touch and hold a note or folder to share a Markdown file or a ZIP of the folder's notes, or to delete it after confirmation. Touch and hold an owned project to invite a teammate or open exact-name deletion. Invited members can ask the owner to delete a shared project from its card.
+
+The account that owns and invites members to a project is the only one that can delete it or remove its shared issues and sprints. Members can send the owner a DM using **Ask owner to delete**. Deleting a sprint returns its issues to the backlog. Owners confirm project deletion by typing its exact name. Bulletin records the closure in Firebase, revokes member access and pending invites, and removes the owner's private workspace copy. The closure record prevents reopening a previously deleted project, while old backend documents and backups follow existing retention.
 
 ## Web integration contract
 
-Firebase handles sign-in, private workspace sync, and member-only chat and shared work between Android accounts. Existing private tasks and sprints belong to the owner's Work tab. Shared work added through Chat is available to invited members. Sharing notes or vaults and connecting the web companion require a deployed Context backend URL, authorization contract, and web vault fixtures. The Web Crypto fixture in the tests exercises the Android envelope and primitives. Actual web vault interoperability requires a fixture from the web app that specifies salt encoding, password encoding, payload format, IV and tag encoding, associated data, and the encrypted verification token.
+Firebase handles sign-in, private workspace sync, and member-only chat and shared work between Android accounts. Existing private tasks and sprints belong to the owner's Work tab. Shared work added through Chat is available to invited members. Sharing notes or vaults and connecting the web companion require a deployed Bulletin backend URL, authorization contract, and web vault fixtures. The Web Crypto fixture in the tests exercises the Android envelope and primitives. Actual web vault interoperability requires a fixture from the web app that specifies salt encoding, password encoding, payload format, IV and tag encoding, associated data, and the encrypted verification token.
 
 | Area | Contract to confirm with the web backend |
 | --- | --- |

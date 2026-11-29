@@ -18,6 +18,9 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
 import com.tldr.workspace.R
 import com.tldr.workspace.core.design.EmptyPanel
+import com.tldr.workspace.core.design.AppIcon
+import com.tldr.workspace.core.design.ItemAction
+import com.tldr.workspace.core.design.ItemActionsSheet
 import com.tldr.workspace.core.design.MissingPage
 import com.tldr.workspace.core.design.WorkspaceBar
 import com.tldr.workspace.core.design.WorkspaceFeedbackHost
@@ -29,11 +32,14 @@ import com.tldr.workspace.feature.account.ui.AccountPage
 import com.tldr.workspace.feature.account.ui.AuthModel
 import com.tldr.workspace.feature.account.data.writerName
 import com.tldr.workspace.feature.chat.data.ChatIdentity
+import com.tldr.workspace.feature.chat.data.ChatLink
 import com.tldr.workspace.feature.chat.data.ChatRepository
 import com.tldr.workspace.feature.chat.data.projectChatId
 import com.tldr.workspace.feature.chat.ui.ChatSpacePage
 import com.tldr.workspace.feature.chat.ui.ChatThreadPage
 import com.tldr.workspace.feature.chat.ui.JoinChatDialog
+import com.tldr.workspace.feature.chat.ui.InviteChatDialog
+import com.tldr.workspace.feature.chat.ui.rememberChatTask
 import com.tldr.workspace.feature.drafts.ui.ConversationPage
 import com.tldr.workspace.feature.drafts.ui.DraftsPage
 import com.tldr.workspace.feature.notes.data.NoteImport
@@ -57,6 +63,7 @@ import com.tldr.workspace.feature.work.ui.IssuePage
 import com.tldr.workspace.feature.work.ui.SharedBug
 import com.tldr.workspace.feature.work.ui.WorkPage
 import com.tldr.workspace.feature.work.ui.SharedWorkPage
+import com.tldr.workspace.feature.projects.ui.ProjectDeleteRequestDialog
 import com.tldr.workspace.ui.AccountRoute
 import com.tldr.workspace.ui.BugRoute
 import com.tldr.workspace.ui.ConversationRoute
@@ -74,6 +81,7 @@ import com.tldr.workspace.ui.ProjectTab
 import com.tldr.workspace.ui.SectionRoute
 import com.tldr.workspace.ui.WorkView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Stable
 internal class AppActions(
@@ -119,6 +127,12 @@ internal fun WorkspaceApp(
     var recentProjects by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var showSwitcher by rememberSaveable { mutableStateOf(false) }
     var deletingProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var projectMenuId by rememberSaveable { mutableStateOf<String?>(null) }
+    var invitingProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var sharedProjectMenu by remember { mutableStateOf<ChatLink?>(null) }
+    var requestingProjectDeletion by remember { mutableStateOf<ChatLink?>(null) }
+    val scope = rememberCoroutineScope()
+    val projectMenu: (String) -> Unit = { if (!state.saving && !state.importing) projectMenuId = it }
     val secure = route != AccountRoute && section?.tab == ProjectTab.Vault
     SideEffect { if (secure) protectWindow(true) }
     LaunchedEffect(secure) {
@@ -284,6 +298,8 @@ internal fun WorkspaceApp(
                                         retryChats = { chatLinksRetry++ },
                                         joinChat = { joiningChat = true },
                                         openChat = { id -> actions.open(ChatSpaceRoute(id)) },
+                                        projectActions = projectMenu,
+                                        sharedActions = { sharedProjectMenu = it },
                                     ) { name ->
                                         model.saveRecord({ createProject(name) }, chooseProject)
                                     }
@@ -293,8 +309,9 @@ internal fun WorkspaceApp(
                                         actions.open(ChatSpaceRoute(id))
                                     }
                                 } else {
-                                    WorkspaceHub(key.tab, state.projects, noteAuthor, recentProjects, openProject,
+                                    WorkspaceHub(key.tab, state.projects, account.uid, noteAuthor, recentProjects, openProject,
                                         openIssue = { project, issue -> navigation.open(IssueRoute(project, issue, key.tab), key.tab) },
+                                        projectActions = projectMenu,
                                         showProjects = returnToProjects, showAllWork = { selectWorkspaceTab(HubTab.Work) },
                                     )
                                 }
@@ -303,7 +320,7 @@ internal fun WorkspaceApp(
                                 val project = state.projects.firstOrNull { it.id == key.project }
                                 if (project == null) MissingPage(returnToProjects)
                                 else when (key.tab) {
-                                    ProjectTab.Notes -> NotesPage(project, actions, state.importing || state.saving)
+                                    ProjectTab.Notes -> NotesPage(project, actions, model, state.importing || state.saving)
                                     ProjectTab.Work -> WorkPage(project, model, state.saving, noteAuthor, key.workView) { issue ->
                                         actions.open(IssueRoute(project.id, issue))
                                     }
@@ -334,7 +351,7 @@ internal fun WorkspaceApp(
                                 val project = state.projects.firstOrNull { it.id == key.project }
                                 val issue = project?.tasks?.firstOrNull { it.id == key.id }
                                 if (project == null || issue == null) MissingPage(actions.back)
-                                else IssuePage(project, issue, model, state.saving, noteAuthor) {
+                                else IssuePage(project, issue, model, state.saving, noteAuthor, chatIdentity, chat) {
                                     if (navigation.route == key) navigation.back()
                                 }
                             }
@@ -396,6 +413,7 @@ internal fun WorkspaceApp(
             choose = { id -> showSwitcher = false; chooseProject(id) },
             allProjects = { showSwitcher = false; returnToProjects() },
             delete = { showSwitcher = false; deletingProjectId = selected.id },
+            actions = { id -> showSwitcher = false; projectMenu(id) },
             quickAction = { next ->
                 showSwitcher = false
                 model.lockVault()
@@ -415,6 +433,33 @@ internal fun WorkspaceApp(
                 deletingProjectId = null
                 recentProjects = recentProjects.filterNot { it == project.id }
                 returnToProjects()
+            }
+        }
+    }
+    state.projects.firstOrNull { it.id == projectMenuId }?.let { project ->
+        ItemActionsSheet(project.title, listOf(
+            ItemAction("Invite teammate", AppIcon.Account) { invitingProjectId = project.id },
+            ItemAction("Delete project", AppIcon.Delete, destructive = true) { deletingProjectId = project.id },
+        )) { projectMenuId = null }
+    }
+    state.projects.firstOrNull { it.id == invitingProjectId }?.let { project ->
+        InviteChatDialog(dismiss = { invitingProjectId = null }) { email ->
+            val space = chat.createSpace(chatIdentity, project.id, project.title)
+            chat.createInvite(space, email)
+        }
+    }
+    sharedProjectMenu?.let { link ->
+        ItemActionsSheet(link.title, listOf(
+            ItemAction("Ask owner to delete project", AppIcon.Delete) { requestingProjectDeletion = link },
+        )) { sharedProjectMenu = null }
+    }
+    requestingProjectDeletion?.let { link ->
+        val request = rememberChatTask()
+        ProjectDeleteRequestDialog(link.title, request, dismiss = { requestingProjectDeletion = null }) {
+            request.run("Could not send the request. Check project access and try again.") {
+                chat.sendToOwner(link.id, account.uid, "Please delete the project “${link.title}”.")
+                requestingProjectDeletion = null
+                scope.launch { snackbar.showSnackbar("Request sent to the project owner.") }
             }
         }
     }

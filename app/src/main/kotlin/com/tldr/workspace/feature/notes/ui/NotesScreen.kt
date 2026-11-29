@@ -21,6 +21,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,10 +29,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -42,12 +46,19 @@ import com.tldr.workspace.core.design.ActionMenu
 import com.tldr.workspace.core.design.AppIcon
 import com.tldr.workspace.core.design.EmptyPanel
 import com.tldr.workspace.core.design.EntryCard
+import com.tldr.workspace.core.design.ItemAction
+import com.tldr.workspace.core.design.ItemActionsSheet
 import com.tldr.workspace.core.design.MenuAction
 import com.tldr.workspace.core.design.TldrIcon
 import com.tldr.workspace.core.design.headingLabel
+import com.tldr.workspace.core.design.WorkspaceFeedbackHost
 import com.tldr.workspace.feature.notes.data.Note
 import com.tldr.workspace.feature.notes.data.NoteComment
+import com.tldr.workspace.feature.notes.data.NoteExport
 import com.tldr.workspace.feature.notes.data.comment
+import com.tldr.workspace.feature.notes.data.deleteNote
+import com.tldr.workspace.feature.notes.data.deleteNoteFolder
+import com.tldr.workspace.feature.notes.data.isInNoteFolder
 import com.tldr.workspace.feature.notes.data.replyToComment
 import com.tldr.workspace.feature.notes.data.setCommentResolved
 import com.tldr.workspace.feature.notes.data.toggleChecklist
@@ -56,17 +67,29 @@ import com.tldr.workspace.feature.notes.markdown.notePreview
 import com.tldr.workspace.feature.projects.data.Project
 import com.tldr.workspace.ui.EditorRoute
 import com.tldr.workspace.ui.NoteRoute
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+private val noteIdsSaver = listSaver<List<String>, String>(save = { it }, restore = { it })
 
 /**
  * Shows a project's searchable notes and capture actions.
  * @param project Selected project.
  * @param actions App navigation and file import.
+ * @param model Saves confirmed note and folder deletions.
  * @param busy Whether a write or import is running.
  */
 @Composable
-internal fun NotesPage(project: Project, actions: AppActions, busy: Boolean) {
+internal fun NotesPage(project: Project, actions: AppActions, model: WorkspaceModel, busy: Boolean) {
     val query = rememberTextFieldState()
     var folder by rememberSaveable(project.id) { mutableStateOf("") }
+    var menu by rememberSaveable(project.id) { mutableStateOf<String?>(null) }
+    var deleting by rememberSaveable(project.id) { mutableStateOf<String?>(null) }
+    var folderSnapshot by rememberSaveable(project.id, stateSaver = noteIdsSaver) { mutableStateOf(emptyList()) }
+    val feedback = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var sharing by remember { mutableStateOf(false) }
     val text = query.text.toString().trim()
     val relevant = remember(project.notes, text, folder) {
         project.notes.asReversed().filter {
@@ -103,7 +126,8 @@ internal fun NotesPage(project: Project, actions: AppActions, busy: Boolean) {
                 NotesSearch(query)
             }
             if (text.isEmpty()) items(folders, key = { "folder-$it" }) { path ->
-                EntryCard(path.substringAfterLast('/'), "Folder", AppIcon.Notes) { folder = path }
+                EntryCard(path.substringAfterLast('/'), "Folder", AppIcon.Projects,
+                    longPress = { if (!busy && !sharing) menu = "folder:$path" }) { folder = path }
             }
             when {
                 project.notes.isEmpty() -> item {
@@ -123,14 +147,73 @@ internal fun NotesPage(project: Project, actions: AppActions, busy: Boolean) {
                         if (note.usesWriterName) null else preview.ifBlank { "Empty note" },
                     ).joinToString(" · ")
                     val label = if (note.usesWriterName) preview.ifBlank { "Empty note" } else note.title
-                    EntryCard(label, detail, AppIcon.Notes) {
+                    EntryCard(label, detail, AppIcon.Notes, longPress = { if (!busy && !sharing) menu = "note:${note.id}" }) {
                         if (!busy) actions.open(NoteRoute(project.id, note.id))
                     }
                 }
             }
         }
+        WorkspaceFeedbackHost(feedback, Modifier.align(Alignment.BottomCenter))
+    }
+    val target = menu
+    if (target != null) {
+        val selectedFolder = target.removePrefix("folder:").takeIf { target.startsWith("folder:") }
+        val selectedNote = project.notes.firstOrNull { target == "note:${it.id}" }
+        val notes = if (selectedFolder == null) listOfNotNull(selectedNote)
+            else project.notes.filter { it.folderPath.isInNoteFolder(selectedFolder) }
+        val title = selectedFolder?.substringAfterLast('/') ?: selectedNote?.displayTitle()
+        if (title != null && notes.isNotEmpty()) {
+            val kind = if (selectedFolder == null) "note" else "folder"
+            ItemActionsSheet(title, listOf(
+                ItemAction("Share $kind", AppIcon.Share) {
+                    sharing = true
+                    scope.launch {
+                        try {
+                            val export = notes.map {
+                                NoteExport(it.displayTitle(), selectedFolder?.let { path ->
+                                    it.folderPath.removePrefix(path).trimStart('/')
+                                }.orEmpty(), it.body)
+                            }
+                            shareNoteExport(context, title, export, selectedFolder != null)
+                        } catch (error: Exception) {
+                            if (error is CancellationException) throw error
+                            feedback.showSnackbar("Could not share this $kind.")
+                        } finally {
+                            sharing = false
+                        }
+                    }
+                },
+                ItemAction("Delete $kind", AppIcon.Delete, destructive = true) {
+                    folderSnapshot = notes.map(Note::id)
+                    deleting = target
+                },
+            )) { menu = null }
+        }
+    }
+    deleting?.let { targetId ->
+        val path = targetId.removePrefix("folder:").takeIf { targetId.startsWith("folder:") }
+        val note = project.notes.firstOrNull { targetId == "note:${it.id}" }
+        val title = path?.substringAfterLast('/') ?: note?.displayTitle()
+        if (title != null) NoteRemovalDialog(title, folderSnapshot.size.takeIf { path != null }, busy, { deleting = null }) {
+            val expectedIds = folderSnapshot.toSet()
+            val noteId = note?.id
+            deleting = null
+            model.save({
+                if (path != null) deleteNoteFolder(project.id, path, expectedIds)
+                else deleteNote(project.id, checkNotNull(noteId))
+            }) {
+                scope.launch { feedback.showSnackbar(if (path == null) "Note deleted." else "Folder deleted.") }
+            }
+        }
     }
 }
+
+/**
+ * Resolves the visible name used for written notes and imported notes.
+ * @return A short title for the popup and export.
+ */
+private fun Note.displayTitle(): String =
+    if (usesWriterName) notePreview(body).trimStart('#', ' ').take(120).ifBlank { "Empty note" } else title
 
 /**
  * Finds the next visible level in the project folder tree.

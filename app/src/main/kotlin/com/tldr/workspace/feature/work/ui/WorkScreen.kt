@@ -61,6 +61,7 @@ internal fun WorkPage(
     val activeSprint = project.sprints.firstOrNull { today in it.chart.start..it.chart.end }
     var sprintId by rememberSaveable(project.id) { mutableStateOf(activeSprint?.id) }
     var reportSprintId by rememberSaveable(project.id) { mutableStateOf(activeSprint?.id ?: project.sprints.lastOrNull()?.id) }
+    var reportByPoints by rememberSaveable(project.id) { mutableStateOf(true) }
     var view by rememberSaveable(project.id, initialView) { mutableStateOf(initialView) }
     var status by rememberSaveable(project.id) { mutableStateOf<WorkStatus?>(null) }
     var panel by rememberSaveable(project.id) { mutableStateOf<String?>(null) }
@@ -133,8 +134,15 @@ internal fun WorkPage(
                     if (reportSprint == null) {
                         item { EmptyPanel("No sprints yet", "Create a sprint to track remaining work over time.") }
                     } else {
-                        item { SprintBurndown(reportSprint.chart) }
-                        item { StatusBreakdown("Work by status", project.tasks.filter { it.sprintId == reportSprint.id }) }
+                        val sprintIssues = project.tasks.filter { it.sprintId == reportSprint.id }
+                        item {
+                            BoardMenu(if (reportByPoints) "Story points" else "Issue count", listOf("Story points", "Issue count"), true) {
+                                reportByPoints = it == 0
+                            }
+                            SprintBurndown(if (reportByPoints) reportSprint.pointChart else reportSprint.chart, reportByPoints,
+                                sprintIssues.count { it.status != WorkStatus.Done && it.storyPoints == null })
+                        }
+                        item { StatusBreakdown("Work by status", sprintIssues) }
                     }
                 } else {
                     item {
@@ -208,9 +216,9 @@ internal fun WorkPage(
                 dismiss()
             }
         }
-        panel == "task" || requestedStatus != null -> TaskDialog(null, saving, dismiss) { title, description ->
+        panel == "task" || requestedStatus != null -> TaskDialog(null, saving, dismiss) { title, description, points ->
             model.saveRecord({
-                val id = saveTask(project.id, null, sprint?.id, WorkType.Task, title, description, actor)
+                val id = saveTask(project.id, null, sprint?.id, WorkType.Task, title, description, actor, points)
                 if (requestedStatus != null && requestedStatus != WorkStatus.NotStarted)
                     setStatus(project.id, id, requestedStatus, actor)
                 id
@@ -247,7 +255,8 @@ private fun BoardIssueCard(issue: WorkItem, key: String, saving: Boolean, modifi
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 WorkIndicators(issue.status, issue.type)
                 Column(Modifier.weight(1f)) {
-                    Text(key, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    Text(listOfNotNull(key, issue.storyPoints?.let { "$it pts" }).joinToString(" · "),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
                     if (issue.details.assignee.isNotBlank()) Text(issue.details.assignee, style = MaterialTheme.typography.labelSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

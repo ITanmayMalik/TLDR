@@ -39,7 +39,7 @@ internal enum class WorkspaceAccess { Ready, VerifyEmail, EnrollAuthenticator, U
 
 /**
  * Evaluates which entry steps an authenticated Firebase identity still needs.
- * @return Whether Context can open the local workspace.
+ * @return Whether Bulletin can open the local workspace.
  */
 internal fun AuthAccount.workspaceAccess(): WorkspaceAccess = when {
     passwordAccount && !verified -> WorkspaceAccess.VerifyEmail
@@ -74,13 +74,20 @@ internal class AuthenticatorChallenge(private val resolver: MultiFactorResolver)
     }
 }
 
-/** Holds an enrollment secret for the current operation without persisting it. */
-internal class AuthenticatorEnrollment(private val user: FirebaseUser, private val secret: TotpSecret) {
+/**
+ * Holds an enrollment secret in memory for the current operation.
+ * @param user Firebase account enrolling a new authenticator.
+ * @param secret Secret returned by Firebase for this enrollment.
+ * @param appName Name shown on newly enrolled authenticator entries.
+ */
+internal class AuthenticatorEnrollment(
+    private val user: FirebaseUser, private val secret: TotpSecret, private val appName: String,
+) {
     val key: String get() = secret.sharedSecretKey
 
     /** Launches an installed authenticator with this account's enrollment key. */
     fun openAuthenticator() {
-        secret.openInOtpApp(secret.generateQrCodeUrl(user.email ?: "Context account", "Context"))
+        secret.openInOtpApp(secret.generateQrCodeUrl(user.email ?: "$appName account", appName))
     }
 
     /**
@@ -90,7 +97,7 @@ internal class AuthenticatorEnrollment(private val user: FirebaseUser, private v
      */
     suspend fun enroll(code: String): AuthAccount {
         val assertion = TotpMultiFactorGenerator.getAssertionForEnrollment(secret, code)
-        user.multiFactor.enroll(assertion, "Context authenticator").await()
+        user.multiFactor.enroll(assertion, "$appName authenticator").await()
         user.reload().await()
         return user.account()
     }
@@ -192,7 +199,8 @@ internal class AuthRepository @Inject constructor(@ApplicationContext private va
             user.getIdToken(true).await()
         }
         val session = user.multiFactor.session.await()
-        return AuthenticatorEnrollment(user, TotpMultiFactorGenerator.generateSecret(session).await())
+        return AuthenticatorEnrollment(user, TotpMultiFactorGenerator.generateSecret(session).await(),
+            context.getString(R.string.app_name))
     }
 
     /** Signs out of Firebase and clears Credential Manager's provider state. */
@@ -224,7 +232,7 @@ internal class AuthRepository @Inject constructor(@ApplicationContext private va
 }
 
 /**
- * Reads Firebase provider and enrollment metadata used by Context's account gate.
+ * Reads Firebase provider and enrollment metadata used by Bulletin's account gate.
  * @return Identity and prerequisites without credentials.
  */
 private fun FirebaseUser.account(): AuthAccount = AuthAccount(

@@ -1,3 +1,4 @@
 <paths>
     <files-path name="bug_attachments" path="bug-attachments/" />
+    <cache-path name="note_exports" path="note-exports/" />
 </paths>

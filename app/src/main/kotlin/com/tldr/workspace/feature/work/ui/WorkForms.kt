@@ -82,16 +82,18 @@ internal fun BoardMenu(
 }
 
 /**
- * Collects a task title and optional description.
+ * Collects a task title, optional description, and an initial estimate for new tasks.
  * @param existing Existing task when editing.
  * @param saving Whether a workspace write is pending.
  * @param close Dismisses the form.
- * @param submit Receives the title and description.
+ * @param submit Receives the title, description, and optional initial story points.
  */
 @Composable
-internal fun TaskDialog(existing: WorkItem?, saving: Boolean, close: () -> Unit, submit: (String, String) -> Unit) {
+internal fun TaskDialog(existing: WorkItem?, saving: Boolean, close: () -> Unit, submit: (String, String, Int?) -> Unit) {
     val title = rememberTextFieldState(existing?.title.orEmpty())
     val details = rememberTextFieldState(existing?.description.orEmpty())
+    val estimate = rememberTextFieldState()
+    val points = estimate.estimate()
     var rejected by remember { mutableIntStateOf(0) }
     val missingTitle = rejected > 0 && title.text.isBlank()
     AlertDialog(
@@ -102,12 +104,13 @@ internal fun TaskDialog(existing: WorkItem?, saving: Boolean, close: () -> Unit,
                 BoardField("Title", title, saving, singleLine = true, isError = missingTitle)
                 if (missingTitle) RejectionFeedback("Enter an issue title.", rejected)
                 BoardField("Description", details, saving)
+                if (existing == null) StoryPointsField(estimate, !saving)
             }
         },
         confirmButton = {
-            TextButton(enabled = !saving, onClick = {
+            TextButton(enabled = !saving && (estimate.text.isBlank() || points != null), onClick = {
                 if (title.text.isBlank()) rejected++
-                else submit(title.text.trim().toString(), details.text.toString())
+                else submit(title.text.trim().toString(), details.text.toString(), points)
             }) {
                 Text(if (existing == null) "Create task" else "Save changes")
             }

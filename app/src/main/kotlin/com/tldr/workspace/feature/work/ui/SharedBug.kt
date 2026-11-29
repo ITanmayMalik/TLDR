@@ -13,7 +13,7 @@ import com.tldr.workspace.ui.IncomingNote
 
 /**
  * Turns a shared image or stack trace into a prefilled bug report.
- * @param incoming Content sent to Context by Android.
+ * @param incoming Content sent to Bulletin by Android.
  * @param state Workspace projects and save status.
  * @param model Workspace operations.
  * @param dismiss Cancels the incoming share.

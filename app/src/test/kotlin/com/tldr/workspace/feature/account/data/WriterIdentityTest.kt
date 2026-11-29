@@ -15,6 +15,6 @@ internal class WriterIdentityTest {
         assertEquals("Preferred Name", account.writerName(" Preferred Name "))
         assertEquals("Tanmay", account.writerName(" "))
         assertEquals("tanmay", account.copy(displayName = "").writerName(""))
-        assertEquals("Context user", account.copy(displayName = "", email = "").writerName(""))
+        assertEquals("Bulletin user", account.copy(displayName = "", email = "").writerName(""))
     }
 }

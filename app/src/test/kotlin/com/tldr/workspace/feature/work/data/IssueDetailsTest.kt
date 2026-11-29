@@ -28,6 +28,21 @@ internal class IssueDetailsTest {
         assertFalse(issue.writeIssueDetails(stored))
     }
 
+    /** Keeps assignment identity stable across name changes and preserves matching for legacy issue records. */
+    @Test
+    fun assignmentUsesMemberIdWithLegacyNameFallback() {
+        val issue = item("Assigned issue")
+        issue.writeIssueDetails(IssueDetails(assignee = "Lee"))
+        assertTrue(issue.readIssueDetails().isAssignedTo("older-account", "lee"))
+        issue.writeIssueDetails(IssueDetails(assignee = "Lee", assigneeUid = "new-account"))
+        val details = JSONObject(issue.toString()).readIssueDetails()
+        assertTrue(details.isAssignedTo("new-account", "Changed display name"))
+        assertFalse(details.isAssignedTo("different-account", "Lee"))
+        issue.writeIssueDetails(IssueDetails())
+        assertFalse(issue.has("assigneeUid"))
+        assertFalse(issue.readIssueDetails().isAssignedTo("new-account", "Lee"))
+    }
+
     /** Verifies that comments retain their text and attribution while the feed keeps event metadata. */
     @Test
     fun commentAndEventRetainAttributionOnReload() {
