@@ -1,0 +1,9 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "workspace", "fieldPath": "inline", "indexes": [] },
+    { "collectionGroup": "parts", "fieldPath": "data", "indexes": [] },
+    { "collectionGroup": "groupMessages", "fieldPath": "body", "indexes": [] },
+    { "collectionGroup": "directMessages", "fieldPath": "body", "indexes": [] }
+  ]
+}
