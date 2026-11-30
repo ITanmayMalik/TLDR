@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +21,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.tldr.workspace.app.AppActions
@@ -38,6 +40,9 @@ import com.tldr.workspace.core.design.TldrIcon
 import com.tldr.workspace.core.design.accessibleLabel
 import com.tldr.workspace.core.design.headingLabel
 import com.tldr.workspace.feature.projects.data.Project
+import com.tldr.workspace.feature.account.data.AuthAccount
+import com.tldr.workspace.feature.account.ui.AuthModel
+import com.tldr.workspace.feature.account.ui.VaultSecurityDialog
 import com.tldr.workspace.feature.vault.data.Secret
 import com.tldr.workspace.feature.vault.data.SecretEnvironment
 import com.tldr.workspace.feature.vault.data.asDotEnv
@@ -52,7 +57,7 @@ private enum class Disclosure { Reveal, CopyValue, CopyAssignment }
 private sealed interface VaultPanel {
     data class Edit(val secret: Secret?) : VaultPanel
     data class Authorize(val secret: Secret, val action: Disclosure) : VaultPanel
-    class Paste(val source: String) : VaultPanel
+    data class Delete(val secret: Secret) : VaultPanel
     data class Share(val secret: Secret) : VaultPanel
     data object Transfer : VaultPanel
 }
@@ -62,7 +67,6 @@ private const val REVEAL_MILLIS = 15_000L
 private data class VaultBiometricOptions(
     val enrolled: Boolean,
     val manage: () -> Unit,
-    val authorize: (suspend (String, () -> Unit) -> VaultBiometricResult)?,
 )
 
 /**
@@ -75,10 +79,62 @@ private data class VaultBiometricOptions(
  * @param actions Android share sheet action.
  * @param busy Whether a write or verification is running.
  * @param failure The most recent rejected vault attempt.
+ * @param account Account security metadata.
+ * @param auth Authenticator enrollment and verification.
  */
 @Composable
 internal fun VaultPage(project: Project, accountId: String, generation: Int, vault: OpenVault?, model: WorkspaceModel,
-    actions: AppActions, busy: Boolean, failure: VaultFailure?) {
+    actions: AppActions, busy: Boolean, failure: VaultFailure?, account: AuthAccount, auth: AuthModel) {
+    var approved by remember(accountId, account.hasAuthenticator) { mutableStateOf<Boolean?>(null) }
+    var verification by remember(accountId) { mutableStateOf(false) }
+    var verificationError by remember(accountId) { mutableStateOf(false) }
+    LaunchedEffect(accountId, account.hasAuthenticator, verification) {
+        try { approved = auth.vaultSecurity.approved() }
+        catch (error: Exception) {
+            if (error is CancellationException) throw error
+            approved = false
+            verificationError = true
+        }
+    }
+    if (approved != true) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                PageHeading("Secure your vault", "Vault access requires an authenticator and approval on this device.")
+                if (approved == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else Button({ verification = true }, enabled = !busy) {
+                    Text(if (account.hasAuthenticator) "Verify this device" else "Set up two-factor authentication")
+                }
+                if (verificationError) RejectionFeedback("Connect to verify this device, then try again.", verificationError)
+            }
+        }
+        if (verification) VaultSecurityDialog(account, auth, "Approve vault access on this device.", { verification = false }) {
+            approved = true
+            verification = false
+        }
+        return
+    }
+    VaultFileAccess(project, accountId, generation, vault, model, actions, busy, failure, account, auth)
+}
+
+/**
+ * Connects device credentials to the already approved vault screen.
+ * @param project Vault project.
+ * @param accountId Signed-in identity.
+ * @param generation Current vault session generation.
+ * @param vault Open vault state, if available.
+ * @param model Vault operations.
+ * @param actions App sharing.
+ * @param busy Whether a save is pending.
+ * @param failure Last vault failure.
+ * @param account Current account security metadata.
+ * @param auth Account reauthentication.
+ * @param importEnv Opens a document picker for Dev or Prod.
+ * @param exportEnv Selects a destination before biometric export.
+ */
+@Composable
+internal fun VaultContentsPage(project: Project, accountId: String, generation: Int, vault: OpenVault?, model: WorkspaceModel,
+    actions: AppActions, busy: Boolean, failure: VaultFailure?, account: AuthAccount, auth: AuthModel,
+    importEnv: (SecretEnvironment) -> Unit, exportEnv: (SecretEnvironment) -> Unit) {
     val activity = LocalActivity.current as? FragmentActivity
     val disclosure = remember(activity) { activity?.let(::VaultBiometrics) }
     val biometrics = remember(activity, accountId, project.id) {
@@ -136,14 +192,9 @@ internal fun VaultPage(project: Project, accountId: String, generation: Int, vau
                         }
                     }
                 },
-                authorize = if (enrolled && available) { reason, disclose ->
-                    biometrics.unlock(reason) { model.openVaultWithBiometrics(project.id, it, generation, disclose) }.also {
-                        if (it == VaultBiometricResult.UsePassword) enrolled = biometrics.enabled()
-                    }
-                } else null,
             )
         } else null
-        UnlockedVault(project.id, current.secrets, model, actions, busy || authenticating, failure, options)
+        UnlockedVault(project.id, current.secrets, model, actions, busy || authenticating, failure, options, account, auth, importEnv, exportEnv)
 
         if (showEnrollment && biometrics != null) {
             VaultPasswordDialog(
@@ -209,46 +260,48 @@ private fun LockedVault(project: Project, busy: Boolean, failure: VaultFailure?,
     val validation = invalid.takeIf { rejected > 0 }
     val message = failure?.message ?: validation
 
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        PageHeading("Vault")
-        Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.extraLarge) {
-            Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Surface(Modifier.size(44.dp), color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
-                    Box(contentAlignment = Alignment.Center) { TldrIcon(AppIcon.Vault) }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            PageHeading("Vault")
+            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.extraLarge) {
+                Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(Modifier.size(44.dp), color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
+                        Box(contentAlignment = Alignment.Center) { TldrIcon(AppIcon.Vault) }
+                    }
+                    Text(if (creating) "Set up your vault" else "Vault locked",
+                        style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Text(if (creating) "Create a project password to protect your environment variables and API keys."
+                        else if (biometricUnlock != null) "Use your device biometrics or your vault password."
+                        else "Enter your project vault password to access your secrets.")
                 }
-                Text(if (creating) "Set up your vault" else "Vault locked",
-                    style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                Text(if (creating) "Create a project password to protect your environment variables and API keys."
-                    else if (biometricUnlock != null) "Use your device biometrics or your vault password."
-                    else "Enter your project vault password to access your secrets.")
             }
-        }
-        if (biometricUnlock != null) {
-            Button(onClick = biometricUnlock, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
-                Text("Unlock with biometrics")
+            if (biometricUnlock != null) {
+                Button(onClick = biometricUnlock, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
+                    Text("Unlock with biometrics")
+                }
             }
-        }
-        VaultPassword(password, "Vault password", !busy, isError = message != null)
-        if (creating) {
-            VaultPassword(confirmation, "Confirm vault password", !busy, isError = validation != null)
-            Text(
-                "Use at least 12 characters. Keep the password somewhere safe.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (message != null) RejectionFeedback(message, failure?.attempt ?: rejected)
-        Button(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
-            if (invalid != null) {
-                clearFailure()
-                rejected++
-            } else {
-                rejected = 0
-                val submitted = password.takePassword()
-                confirmation.edit { replace(0, length, "") }
-                unlock(submitted)
+            VaultPassword(password, "Vault password", !busy, isError = message != null)
+            if (creating) {
+                VaultPassword(confirmation, "Confirm vault password", !busy, isError = validation != null)
+                Text(
+                    "Use at least 12 characters. Keep the password somewhere safe.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-        }) { Text(if (creating) "Create vault" else if (biometricUnlock != null) "Unlock with password" else "Unlock vault") }
+            if (message != null) RejectionFeedback(message, failure?.attempt ?: rejected)
+            Button(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
+                if (invalid != null) {
+                    clearFailure()
+                    rejected++
+                } else {
+                    rejected = 0
+                    val submitted = password.takePassword()
+                    confirmation.edit { replace(0, length, "") }
+                    unlock(submitted)
+                }
+            }) { Text(if (creating) "Create vault" else if (biometricUnlock != null) "Unlock with password" else "Unlock vault") }
+        }
     }
 }
 
@@ -261,28 +314,34 @@ private fun LockedVault(project: Project, busy: Boolean, failure: VaultFailure?,
  * @param busy Whether a write or verification is running.
  * @param failure Last rejected password or encrypted input.
  * @param unlockOptions Local biometric unlock actions if supported.
+ * @param account Current account security metadata.
+ * @param auth Authenticator verification actions.
+ * @param importEnv Opens the file picker for the selected environment.
+ * @param exportEnv Opens the export destination picker.
  */
 @Composable
 private fun UnlockedVault(projectId: String, secrets: List<Secret>, model: WorkspaceModel, actions: AppActions, busy: Boolean,
-    failure: VaultFailure?, unlockOptions: VaultBiometricOptions?) {
+    failure: VaultFailure?, unlockOptions: VaultBiometricOptions?, account: AuthAccount, auth: AuthModel,
+    importEnv: (SecretEnvironment) -> Unit, exportEnv: (SecretEnvironment) -> Unit) {
     val context = LocalContext.current
-    val activity = LocalActivity.current as? FragmentActivity
-    val biometrics = remember(activity) { activity?.let(::VaultBiometrics) }
     val haptic = LocalHapticFeedback.current
-    val work = rememberCoroutineScope()
     var environment by remember(projectId) { mutableStateOf(SecretEnvironment.Development) }
     var panel by remember(projectId) { mutableStateOf<VaultPanel?>(null) }
     var revealed by remember(projectId) { mutableStateOf<String?>(null) }
-    var biometricEnabled by remember(projectId) { mutableStateOf(false) }
-    var authenticating by remember(projectId) { mutableStateOf(false) }
     var feedback by remember(projectId) { mutableStateOf<String?>(null) }
-    val enabled = !busy && !authenticating
+    var shareApproved by remember(projectId) { mutableStateOf(false) }
+    val enabled = !busy
     val entries = secrets.filter { it.environment == environment }
-    LaunchedEffect(biometrics, projectId) { biometricEnabled = biometrics?.enabled(projectId) == true }
     LaunchedEffect(revealed) {
         if (revealed != null) {
             delay(REVEAL_MILLIS)
             revealed = null
+        }
+    }
+    LaunchedEffect(feedback) {
+        if (feedback != null) {
+            delay(4_000L)
+            feedback = null
         }
     }
 
@@ -298,107 +357,64 @@ private fun UnlockedVault(projectId: String, secrets: List<Secret>, model: Works
     }
     val authorize: (Secret, Disclosure) -> Unit = { secret, action ->
         revealed = null
-        val quickAuthorize = unlockOptions?.authorize
-        if (quickAuthorize != null || (biometricEnabled && biometrics != null)) {
-            authenticating = true
-            work.launch {
-                try {
-                    val reason = if (action == Disclosure.Reveal) "Reveal secret" else "Copy secret"
-                    val result = if (quickAuthorize != null) quickAuthorize(reason) { disclose(secret, action) }
-                    else checkNotNull(biometrics).authenticate(projectId, reason)
-                    when (result) {
-                        VaultBiometricResult.Verified -> if (quickAuthorize == null) disclose(secret, action)
-                        VaultBiometricResult.UsePassword -> {
-                            biometricEnabled = biometrics?.enabled(projectId) == true
-                            panel = VaultPanel.Authorize(secret, action)
-                        }
-                        VaultBiometricResult.Dismissed -> Unit
-                    }
-                } finally {
-                    authenticating = false
-                }
-            }
-        } else panel = VaultPanel.Authorize(secret, action)
+        panel = VaultPanel.Authorize(secret, action)
     }
 
-    LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            ActionHeading("Vault", "Environment variables and API keys") {
-                IconButton(onClick = model::lockVault, modifier = Modifier.accessibleLabel("Lock vault")) {
-                    TldrIcon(AppIcon.Vault)
-                }
-                ActionMenu("Vault actions", enabled, listOf(
-                    MenuAction("Paste .env") {
-                        revealed = null
-                        val source = SensitiveClipboard.pasteDotEnv(context)
-                        if (source == null) feedback = "Copy a .env block before pasting it."
-                        else if (source.length > 65_536) feedback = "Use a .env block under 64 KB."
-                        else panel = VaultPanel.Paste(source)
-                    },
-                    MenuAction("Import encrypted secret") { revealed = null; panel = VaultPanel.Transfer },
-                ))
-            }
-        }
-        item {
-            Button(enabled = enabled, onClick = { panel = VaultPanel.Edit(null) }) { Text("Add secret") }
-        }
-        item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(SecretEnvironment.entries) { candidate ->
-                    FilterChip(
-                        selected = candidate == environment, enabled = enabled,
-                        onClick = { environment = candidate; revealed = null }, label = { Text(candidate.name) },
-                    )
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            Modifier.widthIn(max = 760.dp).fillMaxSize(),
+            contentPadding = PaddingValues(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                ActionHeading("Vault", "Environment variables and API keys") {
+                    IconButton(onClick = model::lockVault, modifier = Modifier.accessibleLabel("Lock vault")) {
+                        TldrIcon(AppIcon.Vault)
+                    }
+                    ActionMenu("Vault actions", enabled, listOf(
+                        MenuAction("Import .env file") { revealed = null; importEnv(environment) },
+                        MenuAction("Export .env file") { revealed = null; exportEnv(environment) },
+                        MenuAction("Receive encrypted secret") { revealed = null; panel = VaultPanel.Transfer },
+                    ))
                 }
             }
-        }
-        feedback?.let { status -> item { Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
-        if (failure != null && panel == null) item { RejectionFeedback(failure.message, failure.attempt) }
-        if (entries.isEmpty()) {
-            item { EmptyPanel("No secrets in ${environment.name}", "Add a secret or paste variables from a .env file.") }
-        }
-        items(entries, key = Secret::id) { entry ->
-            SecretCard(
-                entry, revealed == entry.id, enabled,
-                reveal = { if (revealed == entry.id) revealed = null else authorize(entry, Disclosure.Reveal) },
-                copyValue = { authorize(entry, Disclosure.CopyValue) },
-                copyAssignment = { authorize(entry, Disclosure.CopyAssignment) },
-                edit = { revealed = null; panel = VaultPanel.Edit(entry) },
-                share = { revealed = null; panel = VaultPanel.Share(entry) },
-            )
-        }
-        val showConfirmation = unlockOptions?.enrolled != true && biometrics != null &&
-            (biometrics.available() || biometricEnabled)
-        if (unlockOptions != null || showConfirmation) item {
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Biometric access", Modifier.headingLabel(), style = MaterialTheme.typography.titleMedium)
-                    if (unlockOptions != null) {
+            item {
+                Button(enabled = enabled, onClick = { panel = VaultPanel.Edit(null) }) { Text("Add secret") }
+            }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(SecretEnvironment.entries) { candidate ->
+                        FilterChip(
+                            selected = candidate == environment, enabled = enabled,
+                            onClick = { environment = candidate; revealed = null; feedback = null }, label = { Text(candidate.label) },
+                        )
+                    }
+                }
+            }
+            feedback?.let { status -> item { Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+            if (failure != null && panel == null) item { RejectionFeedback(failure.message, failure.attempt) }
+            if (entries.isEmpty()) {
+                item { EmptyPanel("No secrets in ${environment.label}", "Add a secret or import a .env file.") }
+            }
+            items(entries, key = Secret::id) { entry ->
+                SecretCard(
+                    entry, revealed == entry.id, enabled,
+                    reveal = { if (revealed == entry.id) revealed = null else authorize(entry, Disclosure.Reveal) },
+                    copyValue = { authorize(entry, Disclosure.CopyValue) },
+                    copyAssignment = { authorize(entry, Disclosure.CopyAssignment) },
+                    edit = { revealed = null; panel = VaultPanel.Edit(entry) },
+                    share = { revealed = null; shareApproved = false; panel = VaultPanel.Share(entry) },
+                    delete = { revealed = null; panel = VaultPanel.Delete(entry) },
+                )
+            }
+            if (unlockOptions != null) item {
+                Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Biometric access", Modifier.headingLabel(), style = MaterialTheme.typography.titleMedium)
                         TextButton(enabled = enabled, onClick = unlockOptions.manage) {
                             Text(if (unlockOptions.enrolled) "Disable biometric unlock" else "Set up biometric unlock")
                         }
                         Text("Unlock this project vault with device biometrics. Your vault password stays available.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (showConfirmation) {
-                        TextButton(enabled = enabled, onClick = {
-                            authenticating = true
-                            work.launch {
-                                try {
-                                    if (biometricEnabled) {
-                                        if (biometrics.disable(projectId)) biometricEnabled = false
-                                        else feedback = "Biometric confirmation could not be disabled."
-                                    } else {
-                                        val result = biometrics.authenticate(projectId, "Enable biometric confirmation", enrollment = true)
-                                        biometricEnabled = result == VaultBiometricResult.Verified
-                                        if (!biometricEnabled) feedback = "Biometric confirmation was not enabled."
-                                    }
-                                } finally {
-                                    authenticating = false
-                                }
-                            }
-                        }) { Text(if (biometricEnabled) "Disable biometric confirmation" else "Enable biometric confirmation") }
-                        Text("Use device biometrics to reveal or copy secrets after unlocking the vault.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -412,22 +428,21 @@ private fun UnlockedVault(projectId: String, secrets: List<Secret>, model: Works
             model.clearVaultFailure(projectId)
         }
     }
-    val save: (CharArray, VaultWrite) -> Unit = { password, input ->
-        model.writeSecrets(projectId, password, input) { panel = null }
-    }
+    val save: (VaultWrite) -> Unit = { input -> model.writeOpenSecrets(projectId, input) { panel = null } }
     when (val visible = panel) {
         is VaultPanel.Edit -> EditSecretDialog(visible.secret, environment, busy, dismiss, failure, save)
-        is VaultPanel.Paste -> VaultPasswordDialog(
-            "Paste .env into ${environment.name}", "Vault password",
-            "Each variable becomes a separate secret. Name conflicts stop the import.",
-            "Import variables", 1, busy, dismiss, failure,
-        ) { password -> save(password, VaultWrite.DotEnv(visible.source, environment)) }
         VaultPanel.Transfer -> TransferDialog(environment, busy, dismiss, failure, save)
-        is VaultPanel.Share -> VaultPasswordDialog(
+        is VaultPanel.Share -> if (!shareApproved) VaultSecurityDialog(account, auth,
+            "Verify your authenticator before sharing this secret.", dismiss, { shareApproved = true })
+        else VaultPasswordDialog(
             "Share encrypted secret", "Transfer password",
             "Use a separate password and send it to the recipient through a different channel.",
             "Open share sheet", MIN_VAULT_PASSWORD, busy, dismiss,
         ) { password -> model.shareSecret(visible.secret, password) { panel = null; actions.share(it) } }
+        is VaultPanel.Delete -> VaultPasswordDialog(
+            "Delete secret?", "Vault password", "Permanently delete “${visible.secret.label}” from this vault.",
+            "Delete secret", 1, busy, dismiss, failure,
+        ) { password -> model.deleteVaultSecret(projectId, visible.secret.id, password) { panel = null } }
         is VaultPanel.Authorize -> VaultPasswordDialog(
             "Confirm vault password", "Vault password", null,
             if (visible.action == Disclosure.Reveal) "Reveal" else "Copy", 1, busy, dismiss, failure,
@@ -446,22 +461,34 @@ private fun UnlockedVault(projectId: String, secrets: List<Secret>, model: Works
  * @param copyAssignment Copies a dotenv assignment.
  * @param edit Edits the entry.
  * @param share Encrypts a transfer.
+ * @param delete Requests password-confirmed deletion.
  */
 @Composable
 private fun SecretCard(
     secret: Secret, revealed: Boolean, enabled: Boolean, reveal: () -> Unit, copyValue: () -> Unit,
     copyAssignment: () -> Unit, edit: () -> Unit, share: () -> Unit,
+    delete: () -> Unit,
 ) {
     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(secret.label, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
             Text(
-                if (revealed) secret.value.ifEmpty { "(empty value)" } else "••••••••••••",
+                secret.label,
+                style = MaterialTheme.typography.titleMedium,
                 fontFamily = FontFamily.Monospace,
-                modifier = if (revealed) Modifier else Modifier.clearAndSetSemantics {
-                    contentDescription = "Secret value hidden"
-                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
+            if (revealed) {
+                SelectionContainer {
+                    Text(secret.value.ifEmpty { "(empty value)" }, fontFamily = FontFamily.Monospace)
+                }
+            } else {
+                Text(
+                    "••••••••••••",
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.clearAndSetSemantics { contentDescription = "Secret value hidden" },
+                )
+            }
             Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(enabled = enabled, modifier = Modifier.weight(1f), onClick = reveal) {
                     Text(if (revealed) "Hide" else "Reveal")
@@ -472,6 +499,7 @@ private fun SecretCard(
                     if (secret.supportsDotEnv()) add(MenuAction("Copy as KEY=VALUE", copyAssignment))
                     add(MenuAction("Edit secret", edit))
                     add(MenuAction("Share encrypted", share))
+                    add(MenuAction("Delete secret", delete))
                 })
             }
         }

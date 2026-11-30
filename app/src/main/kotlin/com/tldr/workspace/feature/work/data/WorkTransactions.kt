@@ -122,7 +122,22 @@ internal fun Transaction.applyWorkChange(update: WorkChange, actor: String): Str
 }
 
 /**
- * Updates the issue's assignment, priority, due date, and labels.
+ * Sets or clears a task's completion date and updates sprint history when completed.
+ * @param projectId Owning project ID.
+ * @param taskId Work item ID.
+ * @param completedOn Selected completion date, or null to clear.
+ * @param actor Display name of the local editor.
+ */
+internal fun Transaction.setCompletedOn(projectId: String, taskId: String, completedOn: LocalDate?, actor: String) {
+    val project = project(projectId)
+    val task = project.items("tasks").requireItem(taskId)
+    if (project.updateCompletedOn(task, completedOn)) {
+        project.recordWorkActivity(task, actor, "updated the completion date")
+    }
+}
+
+/**
+ * Updates the issue's assignment, priority, due date, completion date, and labels.
  * @param projectId Owning project ID.
  * @param taskId Work item ID.
  * @param details Updated issue fields.
@@ -131,7 +146,9 @@ internal fun Transaction.applyWorkChange(update: WorkChange, actor: String): Str
 internal fun Transaction.saveIssueDetails(projectId: String, taskId: String, details: IssueDetails, actor: String) {
     val project = project(projectId)
     val task = project.items("tasks").requireItem(taskId)
-    if (task.writeIssueDetails(details)) project.recordWorkActivity(task, actor, "updated the issue fields")
+    val dateChanged = project.updateCompletedOn(task, details.completedOn)
+    val fieldsChanged = task.writeIssueDetails(details)
+    if (dateChanged || fieldsChanged) project.recordWorkActivity(task, actor, "updated the issue fields")
 }
 
 /**

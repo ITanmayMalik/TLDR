@@ -6,6 +6,7 @@ import com.tldr.workspace.core.workspace.items
 import com.tldr.workspace.core.workspace.objects
 import com.tldr.workspace.core.workspace.requireItem
 import com.tldr.workspace.core.workspace.value
+import java.time.Instant
 import org.json.JSONObject
 
 /**
@@ -72,10 +73,13 @@ private fun JSONObject.writeFolderPath(path: String) {
  * @param end Exclusive UTF-16 offset.
  * @param message Comment body.
  */
-internal fun Transaction.comment(projectId: String, noteId: String, body: String, start: Int, end: Int, message: String) {
+internal fun Transaction.comment(
+    projectId: String, noteId: String, body: String, start: Int, end: Int, message: String,
+    author: String? = null, createdAt: Instant = Instant.now(),
+) {
     val note = project(projectId).items("notes").requireItem(noteId)
     require(note.value("body") == body) { "The note changed. Select the passage again." }
-    note.addComment(body, start, end, message)
+    note.addComment(body, start, end, message, author, createdAt)
 }
 
 /**
@@ -84,10 +88,17 @@ internal fun Transaction.comment(projectId: String, noteId: String, body: String
  * @param noteId Owning note ID.
  * @param commentId Thread ID.
  * @param message Reply text.
+ * @param author Display name of the person replying.
+ * @param createdAt Timestamp when the reply was created.
  */
-internal fun Transaction.replyToComment(projectId: String, noteId: String, commentId: String, message: String) {
+internal fun Transaction.replyToComment(
+    projectId: String, noteId: String, commentId: String, message: String,
+    author: String? = null, createdAt: Instant = Instant.now(),
+) {
+    val reply = item(message.trim()).put("createdAt", createdAt.toString())
+    author?.trim()?.takeIf { it.isNotEmpty() }?.let { reply.put("author", it) }
     project(projectId).items("notes").requireItem(noteId).items("comments")
-        .requireItem(commentId).items("replies").put(item(message.trim()))
+        .requireItem(commentId).items("replies").put(reply)
 }
 
 /**
@@ -96,10 +107,23 @@ internal fun Transaction.replyToComment(projectId: String, noteId: String, comme
  * @param noteId Owning note ID.
  * @param commentId Thread ID.
  * @param resolved New resolution state.
+ * @param resolvedBy Display name of the person resolving or reopening the thread.
+ * @param resolvedAt Timestamp when the thread was resolved.
  */
-internal fun Transaction.setCommentResolved(projectId: String, noteId: String, commentId: String, resolved: Boolean) {
-    project(projectId).items("notes").requireItem(noteId).items("comments")
-        .requireItem(commentId).put("resolved", resolved)
+internal fun Transaction.setCommentResolved(
+    projectId: String, noteId: String, commentId: String, resolved: Boolean,
+    resolvedBy: String? = null, resolvedAt: Instant = Instant.now(),
+) {
+    val comment = project(projectId).items("notes").requireItem(noteId).items("comments").requireItem(commentId)
+    comment.put("resolved", resolved)
+    if (resolved) {
+        comment.put("resolvedAt", resolvedAt.toString())
+        val actor = resolvedBy?.trim()?.takeIf { it.isNotEmpty() }
+        if (actor != null) comment.put("resolvedBy", actor) else comment.remove("resolvedBy")
+    } else {
+        comment.remove("resolvedAt")
+        comment.remove("resolvedBy")
+    }
 }
 
 /**

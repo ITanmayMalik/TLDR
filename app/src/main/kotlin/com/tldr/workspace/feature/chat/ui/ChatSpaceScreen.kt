@@ -171,7 +171,7 @@ private fun JoinedChat(
     when (activeDialog) {
         SpaceDialog.Invite -> InviteChatDialog({ dialog(null) }) { repository.createInvite(link.id, it) }
         SpaceDialog.Members -> ChatMembersDialog(
-            members, link.owner, task, { dialog(null) },
+            members, membersResult == null, link.owner, task, { dialog(null) },
         ) { uid ->
             task.run("Could not remove the member. Try again.") { repository.removeMember(link.id, uid) }
         }
@@ -182,72 +182,15 @@ private fun JoinedChat(
                 openThread(id, person.name)
             }
         }
-        SpaceDialog.Leave -> AlertDialog(
-            onDismissRequest = { if (!task.busy) dialog(null) },
-            title = { Text("Leave project chat?") },
-            text = {
-                Column {
-                    Text("You’ll need a new invitation to rejoin.")
-                    ChatTaskError(task)
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = !task.busy, onClick = {
-                    task.run("Could not leave the chat. Try again.") {
-                        repository.removeMember(link.id, identity.uid)
-                        dialog(null)
-                        back()
-                    }
-                }) { Text("Leave") }
-            },
-            dismissButton = { TextButton(enabled = !task.busy, onClick = { dialog(null) }) { Text("Cancel") } },
-        )
+        SpaceDialog.Leave -> LeaveChatDialog(task, { dialog(null) }) {
+            task.run("Could not leave the chat. Try again.") {
+                repository.removeMember(link.id, identity.uid)
+                dialog(null)
+                back()
+            }
+        }
         else -> Unit
     }
-}
-
-/**
- * Lists members and confirms removals requested by the owner.
- * @param members Current roster.
- * @param owner Whether removal is available.
- * @param task Removal operation state.
- * @param dismiss Closes the roster.
- * @param remove Removes the selected member.
- */
-@Composable
-private fun ChatMembersDialog(
-    members: List<ChatMember>, owner: Boolean, task: ChatTask, dismiss: () -> Unit, remove: (String) -> Unit,
-) {
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    val person = members.firstOrNull { it.uid == selected }
-    AlertDialog(
-        onDismissRequest = { if (!task.busy) if (person == null) dismiss() else selected = null },
-        title = { Text(if (person == null) "Project members" else "Remove ${person.name}?") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (person == null) {
-                    LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                        items(members, key = { it.uid }) { member ->
-                            ListItem(
-                                supportingContent = { Text(if (member.owner) "Owner" else "Member") },
-                                trailingContent = if (owner && !member.owner) {
-                                    { TextButton(enabled = !task.busy, onClick = { selected = member.uid }) { Text("Remove") } }
-                                } else null,
-                            ) { Text(member.name) }
-                        }
-                    }
-                } else Text("Their access to this project's group and direct messages ends immediately.")
-                ChatTaskError(task)
-            }
-        },
-        confirmButton = {
-            if (person == null) TextButton(enabled = !task.busy, onClick = dismiss) { Text("Done") }
-            else TextButton(enabled = !task.busy, onClick = { remove(person.uid) }) { Text("Remove member") }
-        },
-        dismissButton = {
-            if (person != null) TextButton(enabled = !task.busy, onClick = { selected = null }) { Text("Cancel") }
-        },
-    )
 }
 
 /**

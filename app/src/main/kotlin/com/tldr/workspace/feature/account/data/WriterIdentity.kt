@@ -1,11 +1,13 @@
 package com.tldr.workspace.feature.account.data
 
 /**
- * Chooses the name attached to notes written or imported by the signed-in account.
+ * Chooses the display identity attached to chat, notes, and work activity for the signed-in account.
+ * Uses the saved display name when set, otherwise the permanent username—never the email prefix.
  * @param preferredName Optional display name saved in Bulletin.
- * @return The saved name, Firebase profile name, or a fallback without the email domain.
+ * @param username Permanent Bulletin username for the signed-in account.
+ * @return The display name, username, or a safe fallback.
  */
-internal fun AuthAccount.writerName(preferredName: String): String =
-    preferredName.trim().ifBlank { displayName.trim() }
-        .ifBlank { email.substringBefore('@', missingDelimiterValue = "").trim() }
+internal fun AuthAccount.writerName(preferredName: String, username: String = ""): String =
+    preferredName.trim()
+        .ifBlank { username.trim() }
         .ifBlank { "Bulletin user" }

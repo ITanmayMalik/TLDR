@@ -27,3 +27,31 @@ internal fun Transaction.saveSecrets(projectId: String, password: CharArray, dra
     project.put("vault", result.envelope)
     return result.entries.map { it.toSecret() }
 }
+
+/**
+ * Adds or edits secrets with the key retained for the currently unlocked session.
+ * @param projectId Owning project ID.
+ * @param key In-memory vault credential.
+ * @param drafts Entries to save atomically.
+ * @return Updated entries.
+ */
+internal fun Transaction.saveSecrets(projectId: String, key: VaultUnlockKey, drafts: List<SecretDraft>): List<Secret> {
+    val project = project(projectId)
+    val result = VaultStore.write(projectId, project.value("vault"), key, drafts)
+    project.put("vault", result.envelope)
+    return result.entries.map { it.toSecret() }
+}
+
+/**
+ * Deletes a secret after the caller obtains the required confirmation.
+ * @param projectId Owning project ID.
+ * @param key Verified key for this operation.
+ * @param secretId Entry to remove.
+ * @return Remaining entries.
+ */
+internal fun Transaction.deleteSecret(projectId: String, key: VaultUnlockKey, secretId: String): List<Secret> {
+    val project = project(projectId)
+    val result = VaultStore.delete(projectId, project.value("vault"), key, secretId)
+    project.put("vault", result.envelope)
+    return result.entries.map { it.toSecret() }
+}

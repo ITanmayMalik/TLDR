@@ -18,6 +18,12 @@ internal class VaultUnlockKey internal constructor(internal val salt: ByteArray,
     /** @return A wipeable payload for local Keystore wrapping. */
     fun encode(): ByteArray = salt + bytes
 
+    /**
+     * Copies a live credential for an independently cancellable operation.
+     * @return A key that the caller must close.
+     */
+    fun copyCredential(): VaultUnlockKey = VaultUnlockKey(salt.copyOf(), bytes.copyOf())
+
     /** Clears the key when the operation finishes. */
     override fun close() { bytes.fill(0) }
 

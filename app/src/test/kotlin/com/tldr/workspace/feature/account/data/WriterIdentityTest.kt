@@ -9,12 +9,13 @@ internal class WriterIdentityTest {
         googleAccount = true, verified = true, hasAuthenticator = false, displayName = "Tanmay",
     )
 
-    /** Checks the account preference, profile, and email fallbacks in order. */
+    /** Checks preferred display name, username fallback, and refusal to use email prefixes. */
     @Test
-    fun resolvesNamesWithoutAddingTheEmailDomain() {
-        assertEquals("Preferred Name", account.writerName(" Preferred Name "))
-        assertEquals("Tanmay", account.writerName(" "))
-        assertEquals("tanmay", account.copy(displayName = "").writerName(""))
-        assertEquals("Bulletin user", account.copy(displayName = "", email = "").writerName(""))
+    fun resolvesDisplayNameThenUsernameNeverEmail() {
+        assertEquals("Preferred Name", account.writerName(" Preferred Name ", "tanmay_dev"))
+        assertEquals("tanmay_dev", account.writerName(" ", " tanmay_dev "))
+        assertEquals("tanmay_dev", account.copy(displayName = "Other").writerName("", "tanmay_dev"))
+        assertEquals("Bulletin user", account.copy(displayName = "").writerName("", ""))
+        assertEquals("Bulletin user", account.copy(displayName = "Other", email = "tanmay@sample.invalid").writerName("", "  "))
     }
 }

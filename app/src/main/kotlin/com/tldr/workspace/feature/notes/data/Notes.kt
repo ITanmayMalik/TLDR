@@ -4,6 +4,7 @@ import com.tldr.workspace.core.workspace.item
 import com.tldr.workspace.core.workspace.items
 import com.tldr.workspace.core.workspace.objects
 import com.tldr.workspace.feature.notes.markdown.NoteFormattingAnchors
+import java.time.Instant
 import org.json.JSONObject
 
 /**
@@ -29,9 +30,17 @@ internal fun JSONObject.writeNote(existing: JSONObject?, title: String, body: St
  * @param end Exclusive UTF-16 index of the selection.
  * @param message Comment written for the selected passage.
  */
-internal fun JSONObject.addComment(body: String, start: Int, end: Int, message: String) {
+internal fun JSONObject.addComment(
+    body: String, start: Int, end: Int, message: String,
+    author: String? = null, createdAt: Instant = Instant.now(),
+) {
     require(start >= 0 && end > start && end <= body.length)
-    items("comments").put(item(message.trim()).put("quote", body.substring(start, end)).put("start", start))
+    val entry = item(message.trim())
+        .put("quote", body.substring(start, end))
+        .put("start", start)
+        .put("createdAt", createdAt.toString())
+    author?.trim()?.takeIf { it.isNotEmpty() }?.let { entry.put("author", it) }
+    items("comments").put(entry)
 }
 
 /**

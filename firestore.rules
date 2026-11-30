@@ -138,14 +138,51 @@ service cloud.firestore {
 
     function messageShape(messageId) {
       let fields = request.resource.data;
-      return revision(messageId) && fields.keys().hasOnly(['sender', 'body', 'sentAt'])
-        && owns(fields.sender) && sizedText(fields.body, 4000) && fields.sentAt == request.time;
+      return revision(messageId)
+        && fields.keys().hasOnly(['sender', 'body', 'sentAt', 'replyToId', 'replyToSender', 'replyToPreview'])
+        && fields.keys().hasAll(['sender', 'body', 'sentAt'])
+        && owns(fields.sender) && sizedText(fields.body, 4000) && fields.sentAt == request.time
+        && ((!('replyToId' in fields) && !('replyToSender' in fields) && !('replyToPreview' in fields))
+          || ('replyToId' in fields && 'replyToSender' in fields && 'replyToPreview' in fields
+            && revision(fields.replyToId)
+            && sizedText(fields.replyToSender, 128)
+            && sizedText(fields.replyToPreview, 160)));
+    }
+
+    function unsendShape() {
+      return owns(resource.data.sender)
+        && resource.data.get('unsent', false) == false
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['body', 'unsent', 'unsentAt', 'replyToId', 'replyToSender', 'replyToPreview'])
+        && request.resource.data.body == ''
+        && request.resource.data.unsent == true
+        && request.resource.data.unsentAt == request.time
+        && !('replyToId' in request.resource.data)
+        && !('replyToSender' in request.resource.data)
+        && !('replyToPreview' in request.resource.data)
+        && request.resource.data.sender == resource.data.sender
+        && request.resource.data.sentAt == resource.data.sentAt;
+    }
+
+    function threadActivityUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessageAt', 'lastSender'])
+        && request.resource.data.lastMessageAt == request.time
+        && owns(request.resource.data.lastSender);
     }
 
     function participant(spaceId, directId) {
       let participants = get(/databases/$(database)/documents/contextChatSpaces/$(spaceId)/direct/$(directId)).data.participants;
       return chatMember(spaceId) && request.auth.uid in participants
         && exists(memberPath(spaceId, participants[0])) && exists(memberPath(spaceId, participants[1]));
+    }
+
+    function presenceShape() {
+      let fields = request.resource.data;
+      return fields.keys().hasOnly(['typingAt', 'readAt']) && fields.size() > 0
+        && (!('typingAt' in fields) || fields.typingAt == null || fields.typingAt == request.time
+          || (resource != null && fields.typingAt == resource.data.get('typingAt', null)))
+        && (!('readAt' in fields) || fields.readAt == null || fields.readAt == request.time
+          || (resource != null && fields.readAt == resource.data.get('readAt', null)));
     }
 
     match /contextAccounts/{uid}/chatLinks/{spaceId} {
@@ -160,6 +197,27 @@ service cloud.firestore {
         && !existsAfter(memberPath(spaceId, uid));
     }
 
+    function chatStateShape(stateId) {
+      let fields = request.resource.data;
+      return stateId.matches('[a-f0-9]{64}')
+        && fields.keys().hasOnly(['spaceId', 'directId', 'archivedAt', 'deletedAt'])
+        && fields.keys().hasAll(['spaceId', 'directId', 'archivedAt', 'deletedAt'])
+        && sizedText(fields.spaceId, 320)
+        && fields.directId is string && fields.directId.size() <= 260
+        && (resource == null || (fields.spaceId == resource.data.spaceId && fields.directId == resource.data.directId))
+        && (fields.archivedAt == null || fields.archivedAt == request.time
+          || (resource != null && fields.archivedAt == resource.data.archivedAt))
+        && (fields.deletedAt == null || fields.deletedAt == request.time
+          || (resource != null && fields.deletedAt == resource.data.deletedAt));
+    }
+
+    match /contextAccounts/{uid}/chatStates/{stateId} {
+      allow get: if owns(uid);
+      allow list: if owns(uid) && request.query.limit <= 200;
+      allow create, update: if owns(uid) && chatStateShape(stateId);
+      allow delete: if owns(uid);
+    }
+
     match /contextChatSpaces/{spaceId} {
       allow get: if chatMember(spaceId);
       allow create: if ownsSpaceId(spaceId) && !existsAfter(closurePath(spaceId))
@@ -168,6 +226,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && getAfter(memberPath(spaceId, request.auth.uid)).data.owner == true
         && existsAfter(linkPath(spaceId, request.auth.uid));
+      allow update: if chatMember(spaceId) && threadActivityUpdate();
 
       match /members/{uid} {
         allow get: if chatMember(spaceId);
@@ -180,6 +239,9 @@ service cloud.firestore {
               && getAfter(chatPath(spaceId)).data.ownerUid == uid)
             || (request.resource.data.owner == false && revision(request.resource.data.inviteCode)
               && redeemedFor(spaceId, uid, request.resource.data.inviteCode)));
+        allow update: if chatMember(spaceId) && owns(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+          && sizedText(request.resource.data.name, 120);
         allow delete: if resource.data.owner == false && (owns(uid) || chatOwner(spaceId))
           && !existsAfter(linkPath(spaceId, uid));
       }
@@ -188,6 +250,14 @@ service cloud.firestore {
         allow get: if chatMember(spaceId);
         allow list: if chatMember(spaceId) && request.query.limit <= 40;
         allow create: if chatMember(spaceId) && messageShape(messageId);
+        allow update: if chatMember(spaceId) && unsendShape();
+      }
+
+      match /groupPresence/{uid} {
+        allow get: if chatMember(spaceId);
+        allow list: if chatMember(spaceId) && request.query.limit <= 100;
+        allow create, update: if chatMember(spaceId) && owns(uid) && presenceShape();
+        allow delete: if owns(uid);
       }
 
       function sharedSprintPath(sprintId) {
@@ -204,11 +274,13 @@ service cloud.firestore {
 
       function issueShape(data) {
         let points = data.get('storyPoints', null);
+        let completedOn = data.get('completedOn', null);
         return data.keys().hasOnly(['title', 'body', 'type', 'status', 'sprintId', 'createdAt', 'authorUid', 'deleted', 'assigneeUid',
-            'storyPoints', 'pointEventId'])
+            'storyPoints', 'pointEventId', 'completedOn'])
           && sizedText(data.title, 160) && data.body is string && data.body.size() <= 8000
           && data.type in ['Task', 'Bug'] && workStatus(data.status) && data.deleted == false
-          && (points == null || (points is int && points >= 1 && points <= 999));
+          && (points == null || (points is int && points >= 1 && points <= 999))
+          && (completedOn == null || (completedOn is int && completedOn >= 0 && completedOn <= 365000));
       }
 
       function pointScope(data) {
@@ -263,7 +335,7 @@ service cloud.firestore {
           || (chatMember(spaceId) && resource.data.deleted == false
           && issueShape(request.resource.data)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'body', 'status', 'sprintId',
-            'assigneeUid', 'storyPoints', 'pointEventId'])
+            'assigneeUid', 'storyPoints', 'pointEventId', 'completedOn'])
           && (request.resource.data.get('assigneeUid', '') == resource.data.get('assigneeUid', '')
             || validAssignee(request.resource.data.get('assigneeUid', '')))
           && (request.resource.data.sprintId == resource.data.sprintId || assignedSprint(request.resource.data.sprintId))
@@ -305,11 +377,20 @@ service cloud.firestore {
           && exists(memberPath(spaceId, request.resource.data.participants[0]))
           && exists(memberPath(spaceId, request.resource.data.participants[1]))
           && request.resource.data.createdAt == request.time;
+        allow update: if participant(spaceId, directId) && threadActivityUpdate();
 
         match /directMessages/{messageId} {
           allow get: if participant(spaceId, directId);
           allow list: if participant(spaceId, directId) && request.query.limit <= 40;
           allow create: if participant(spaceId, directId) && messageShape(messageId);
+          allow update: if participant(spaceId, directId) && unsendShape();
+        }
+
+        match /directPresence/{uid} {
+          allow get: if participant(spaceId, directId);
+          allow list: if participant(spaceId, directId) && request.query.limit <= 2;
+          allow create, update: if participant(spaceId, directId) && owns(uid) && presenceShape();
+          allow delete: if owns(uid);
         }
       }
     }

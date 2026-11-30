@@ -8,6 +8,28 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class VaultEnvironmentTest {
+    /** Keeps old staging secrets visible in Dev and prevents new imports from overwriting them. */
+    @Test
+    fun stagingCompatibilityAndSessionWrites() {
+        val password = "Vault compatibility fixture".toCharArray()
+        val project = "session-project"
+        try {
+            val original = VaultCrypto.encrypt(password, project,
+                """[{"id":"old","name":"EXISTING","value":"fixture","environment":"Staging"}]""")
+            VaultCrypto.deriveForVault(password, original).use { key ->
+                assertEquals(SecretEnvironment.Development, VaultStore.unlock(project, original, key).entries.single().toSecret().environment)
+                assertThrows(IllegalArgumentException::class.java) {
+                    VaultStore.write(project, original, key, listOf(SecretDraft(null, "EXISTING", "replacement", SecretEnvironment.Development)))
+                }
+                val updated = VaultStore.write(project, original, key,
+                    listOf(SecretDraft(null, "NEW_KEY", "new value", SecretEnvironment.Development)))
+                val saved = VaultStore.unlock(project, updated.envelope, password).entries
+                assertEquals(2, saved.size)
+                val removed = VaultStore.delete(project, updated.envelope, key, "old")
+                assertEquals("NEW_KEY", VaultStore.unlock(project, removed.envelope, password).entries.single().getString("name"))
+            }
+        } finally { password.fill('\u0000') }
+    }
     /** Parses quoted values, empty assignments, and comments without treating hashes in quotes as comments. */
     @Test
     fun parsesDotEnvAssignments() {
@@ -20,11 +42,11 @@ class VaultEnvironmentTest {
 
         assertEquals(
             listOf(
-                SecretDraft(null, "API_KEY", "a b#c", SecretEnvironment.Staging),
-                SecretDraft(null, "EMPTY", "", SecretEnvironment.Staging),
-                SecretDraft(null, "URL", "https://example.test/path#section", SecretEnvironment.Staging),
+                SecretDraft(null, "API_KEY", "a b#c", SecretEnvironment.Production),
+                SecretDraft(null, "EMPTY", "", SecretEnvironment.Production),
+                SecretDraft(null, "URL", "https://example.test/path#section", SecretEnvironment.Production),
             ),
-            parseDotEnv(source, SecretEnvironment.Staging),
+            parseDotEnv(source, SecretEnvironment.Production),
         )
     }
 
@@ -72,12 +94,12 @@ class VaultEnvironmentTest {
         val password = "Legacy secret test example".toCharArray()
         try {
             val legacy = VaultCrypto.encrypt(password, "legacy-project", """[{"id":"base","name":"API_KEY","value":"dev"}]""")
-            val added = listOf(SecretDraft(null, "API_KEY", "stage", SecretEnvironment.Staging))
+            val added = listOf(SecretDraft(null, "API_KEY", "stage", SecretEnvironment.Production))
             val saved = VaultStore.write("legacy-project", legacy, password, added)
             val entries = VaultStore.unlock("legacy-project", saved.envelope, password).entries
             assertEquals("base", entries.first().getString("id"))
             assertEquals("dev", entries.first().getString("value"))
-            assertEquals("Staging", entries.last().getString("environment"))
+            assertEquals("Production", entries.last().getString("environment"))
             assertEquals("stage", entries.last().getString("value"))
             val duplicate = listOf(SecretDraft(null, "API_KEY", "overwrite", SecretEnvironment.Development))
             assertThrows(IllegalArgumentException::class.java) {

@@ -26,5 +26,13 @@ internal fun decodeSecret(transfer: String, password: CharArray): Secret = Vault
  */
 internal fun JSONObject.toSecret(): Secret = Secret(
     value("id"), value("name"), value("value"),
-    SecretEnvironment.entries.firstOrNull { it.name == value("environment") } ?: SecretEnvironment.Development,
+    secretEnvironment(value("environment")),
 )
+
+/**
+ * Resolves older staging entries into Dev while preserving production classification.
+ * @param stored Environment stored inside an encrypted envelope.
+ * @return Dev or Prod.
+ */
+internal fun secretEnvironment(stored: String): SecretEnvironment =
+    if (stored == SecretEnvironment.Production.name) SecretEnvironment.Production else SecretEnvironment.Development

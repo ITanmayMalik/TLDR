@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -12,6 +13,7 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -29,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -44,6 +47,7 @@ import com.tldr.workspace.core.design.RejectionFeedback
 import com.tldr.workspace.core.design.SelectableRow
 import com.tldr.workspace.core.design.usesDarkPalette
 import com.tldr.workspace.core.preferences.ThemeMode
+import com.tldr.workspace.feature.vault.ui.SensitiveClipboard
 
 /**
  * Presents sign-in and routes to the current account verification step.
@@ -177,10 +181,19 @@ internal fun AuthFeedback(notice: AuthNotice?) {
  */
 @Composable
 private fun SetupKey(value: String) {
+    val context = LocalContext.current
+    var copied by remember(value) { mutableStateOf(false) }
     Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Setup key", style = MaterialTheme.typography.labelLarge)
-            Text(value, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Setup key", style = MaterialTheme.typography.labelLarge)
+                TextButton(onClick = {
+                    if (SensitiveClipboard.copy(context, value)) copied = true
+                }) { Text(if (copied) "Copied" else "Copy key") }
+            }
+            SelectionContainer {
+                Text(value, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+            }
         }
     }
 }

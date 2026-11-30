@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Join your project · Bulletin</title>
+<style>
+  :root{color-scheme:light dark;font-family:system-ui,sans-serif;background:#131416;color:#eeeef0}
+  body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px;box-sizing:border-box}
+  main{max-width:420px;width:100%}
+  .brand{font-weight:750;color:#c9eb84;font-size:22px;margin-bottom:48px}
+  h1{font-size:38px;line-height:1.1;letter-spacing:-1.3px;text-wrap:balance;margin:0 0 16px}
+  p{line-height:1.65;color:#bfc1c8}
+  a{display:block;text-align:center;background:#c9eb84;color:#243207;text-decoration:none;
+    padding:16px;border-radius:16px;font-weight:650;margin:28px 0}
+  section{border-top:1px solid #35363a;padding-top:20px;margin-top:28px}
+  h2{font-size:17px;margin:0}
+  code{overflow-wrap:anywhere}
+  [hidden]{display:none}
+  @media(prefers-color-scheme:light){:root{background:#faf9f2;color:#202319}p{color:#55584f}.brand{color:#425b14}}
+</style>
+<main>
+  <div class="brand">Bulletin</div>
+  <h1>You’re invited.</h1>
+  <p>Open Bulletin to join the project. Use the email address that received this invitation.</p>
+  <a id="join" hidden>Join Bulletin</a>
+  <p id="invalid" hidden>This invitation link is incomplete. Ask the project owner for a new invitation.</p>
+  <section>
+    <h2>New to Bulletin?</h2>
+    <p>Install the Bulletin Android app, open this link again, and create an account with your invited email address. After verification, Bulletin adds you to the project.</p>
+    <p>Website signup is coming soon. For now, ask the project owner for the Android testing APK.</p>
+  </section>
+</main>
+<script>
+  const code=new URL(location.href).searchParams.get("code")||"";
+  const valid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(code);
+  const button=document.querySelector("#join");
+  if(valid){
+    button.hidden=false;
+    button.href="intent://context-haveitall.web.app/join?code="+encodeURIComponent(code)+"#Intent;scheme=https;package=com.tldr.workspace;end";
+  }else{document.querySelector("#invalid").hidden=false}
+</script>
+</html>

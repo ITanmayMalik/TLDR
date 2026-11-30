@@ -1,6 +1,7 @@
 package com.tldr.workspace.feature.notes.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,10 +10,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -35,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +55,7 @@ import com.tldr.workspace.core.design.ItemAction
 import com.tldr.workspace.core.design.ItemActionsSheet
 import com.tldr.workspace.core.design.MenuAction
 import com.tldr.workspace.core.design.TldrIcon
+import com.tldr.workspace.core.design.WorkspaceSearchField
 import com.tldr.workspace.core.design.headingLabel
 import com.tldr.workspace.core.design.WorkspaceFeedbackHost
 import com.tldr.workspace.feature.notes.data.Note
@@ -65,6 +71,7 @@ import com.tldr.workspace.feature.notes.data.toggleChecklist
 import com.tldr.workspace.feature.notes.markdown.readerBlocks
 import com.tldr.workspace.feature.notes.markdown.notePreview
 import com.tldr.workspace.feature.projects.data.Project
+import com.tldr.workspace.feature.work.ui.displayTime
 import com.tldr.workspace.ui.EditorRoute
 import com.tldr.workspace.ui.NoteRoute
 import kotlinx.coroutines.CancellationException
@@ -236,16 +243,7 @@ private fun childFolders(notes: List<Note>, parent: String): List<String> {
  */
 @Composable
 private fun NotesSearch(state: TextFieldState) {
-    OutlinedTextField(
-        state = state, modifier = Modifier.fillMaxWidth(), label = { Text("Search notes") },
-        lineLimits = TextFieldLineLimits.SingleLine,
-        leadingIcon = { TldrIcon(AppIcon.Search) },
-        trailingIcon = {
-            if (state.text.isNotEmpty()) TextButton(onClick = { state.setTextAndPlaceCursorAtEnd("") }) {
-                Text("Clear")
-            }
-        },
-    )
+    WorkspaceSearchField(state, "Search notes")
 }
 
 /**
@@ -257,10 +255,16 @@ private fun NotesSearch(state: TextFieldState) {
  * @param saving Whether a write is in progress.
  */
 @Composable
-internal fun NotePage(projectId: String, note: Note, model: WorkspaceModel, actions: AppActions, saving: Boolean) {
+internal fun NotePage(
+    projectId: String, note: Note, model: WorkspaceModel, actions: AppActions, saving: Boolean,
+    writerName: String = "",
+) {
     var selectedThreadId by rememberSaveable(note.id) { mutableStateOf<String?>(null) }
+    var showResolved by rememberSaveable(note.id) { mutableStateOf(false) }
     var selection by remember(note.id, note.body) { mutableStateOf<TextRange?>(null) }
     val blocks = remember(note.body) { readerBlocks(note.body) }
+    val openComments = remember(note.comments) { note.comments.filterNot(NoteComment::resolved) }
+    val resolvedComments = remember(note.comments) { note.comments.filter(NoteComment::resolved) }
     val activeThread = note.comments.firstOrNull { it.id == selectedThreadId }
     val beginComment: (TextRange) -> Unit = { range -> if (!saving) selection = range }
     val openThread: (String) -> Unit = { selectedThreadId = it }
@@ -297,23 +301,45 @@ internal fun NotePage(projectId: String, note: Note, model: WorkspaceModel, acti
                 NoteReaderBlock(block, note, beginComment, openThread, toggleChecklist)
             }
             item {
-                Text(
-                    "Comments (${note.comments.size})",
-                    modifier = Modifier.headingLabel().padding(top = 8.dp),
-                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp)
+                        .height(2.5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
                 )
-                if (note.comments.isEmpty()) Text(
-                    if (note.body.isBlank()) "No comments yet." else "Select text to add a comment.",
+            }
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Comments (${openComments.size})",
+                        modifier = Modifier.weight(1f).headingLabel(),
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
+                    )
+                    if (resolvedComments.isNotEmpty()) {
+                        OutlinedButton(onClick = { showResolved = true }, enabled = !saving) {
+                            Text("Resolved (${resolvedComments.size})")
+                        }
+                    }
+                }
+                if (openComments.isEmpty()) Text(
+                    when {
+                        note.body.isBlank() -> "No comments yet."
+                        resolvedComments.isNotEmpty() -> "All comments are resolved. Select text to add a new comment."
+                        else -> "Select text to add a comment."
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            items(note.comments, key = { "comment-${it.id}" }) { thread ->
-                val state = when {
-                    thread.resolved -> "Resolved"
-                    thread.start < 0 -> "Original selection"
-                    else -> "${thread.replies.size} replies"
-                }
-                EntryCard("“${thread.quote.take(96)}”", "$state · ${thread.message}", AppIcon.Drafts) {
+            items(openComments, key = { "comment-${it.id}" }) { thread ->
+                val meta = listOfNotNull(
+                    thread.author ?: "Unknown",
+                    thread.createdAt?.displayTime(),
+                    if (thread.start < 0) "Original selection" else null,
+                    "${thread.replies.size} ${if (thread.replies.size == 1) "reply" else "replies"}",
+                ).joinToString(" · ")
+                EntryCard("“${thread.quote.take(96)}”", "$meta\n${thread.message}", AppIcon.Drafts) {
                     openThread(thread.id)
                 }
             }
@@ -322,15 +348,66 @@ internal fun NotePage(projectId: String, note: Note, model: WorkspaceModel, acti
 
     selection?.let { range ->
         CommentComposer(note.body.substring(range.start, range.end), saving, { selection = null }) { message ->
-            model.save({ comment(projectId, note.id, note.body, range.start, range.end, message) }) { selection = null }
+            model.save({ comment(projectId, note.id, note.body, range.start, range.end, message, author = writerName) }) {
+                selection = null
+            }
         }
+    }
+    if (showResolved) {
+        ResolvedCommentsSheet(
+            comments = resolvedComments,
+            dismiss = { showResolved = false },
+            open = { id ->
+                showResolved = false
+                selectedThreadId = id
+            },
+        )
     }
     activeThread?.let { thread ->
         CommentThread(
             thread = thread, saving = saving, dismiss = { selectedThreadId = null },
-            reply = { message, done -> model.save({ replyToComment(projectId, note.id, thread.id, message) }) { done() } },
-            toggle = { model.save({ setCommentResolved(projectId, note.id, thread.id, !thread.resolved) }) },
+            reply = { message, done ->
+                model.save({ replyToComment(projectId, note.id, thread.id, message, author = writerName) }) { done() }
+            },
+            toggle = {
+                val resolving = !thread.resolved
+                model.save({ setCommentResolved(projectId, note.id, thread.id, resolving, resolvedBy = writerName) }) {
+                    if (resolving) selectedThreadId = null
+                }
+            },
         )
+    }
+}
+
+/**
+ * Shows resolved comment threads separately from the active note discussion.
+ * @param comments Resolved threads for this note.
+ * @param dismiss Closes the sheet.
+ * @param open Opens the selected resolved thread for inspection or reopening.
+ */
+@Composable
+private fun ResolvedCommentsSheet(
+    comments: List<NoteComment>, dismiss: () -> Unit, open: (String) -> Unit,
+) {
+    NoteSheet("Resolved comments (${comments.size})", "Tap any resolved thread to inspect or reopen it.", dismiss = dismiss) {
+        if (comments.isEmpty()) {
+            EmptyPanel("No resolved comments", "Resolved discussions will appear here.")
+        } else {
+            comments.forEach { thread ->
+                val detail = buildList {
+                    add(thread.author ?: "Unknown")
+                    thread.createdAt?.let { add(it.displayTime()) }
+                    val resolvedInfo = listOfNotNull(
+                        thread.resolvedBy?.let { "Resolved by $it" } ?: "Resolved",
+                        thread.resolvedAt?.displayTime(),
+                    ).joinToString(" · ")
+                    add(resolvedInfo)
+                }.joinToString(" · ")
+                EntryCard("“${thread.quote.take(96)}”", "$detail\n${thread.message}", AppIcon.StatusDone) {
+                    open(thread.id)
+                }
+            }
+        }
     }
 }
 
@@ -376,8 +453,14 @@ private fun CommentThread(
     toggle: () -> Unit,
 ) {
     val draft = rememberTextFieldState()
+    val detail = buildList {
+        if (thread.resolved) {
+            add(listOfNotNull(thread.resolvedBy?.let { "Resolved by $it" } ?: "Resolved", thread.resolvedAt?.displayTime()).joinToString(" · "))
+        }
+        if (thread.start < 0) add("Original selection")
+    }.joinToString(" · ").ifEmpty { null }
     NoteSheet(
-        "Comment thread", detail = if (thread.resolved) "Resolved" else if (thread.start < 0) "Original selection" else null,
+        "Comment thread", detail = detail,
         dismiss = dismiss, canDismiss = !saving,
         footer = {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -390,8 +473,40 @@ private fun CommentThread(
         },
     ) {
         CommentQuote(thread.quote)
-        Text(thread.message)
-        thread.replies.forEach { Text(it, Modifier.padding(start = 12.dp)) }
+        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(thread.author ?: "Unknown", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    thread.createdAt?.let {
+                        Text(it.displayTime(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Text(thread.message, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        thread.replies.forEach { replyItem ->
+            Surface(
+                Modifier.fillMaxWidth().padding(start = 12.dp),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.width(2.dp).height(34.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(replyItem.author ?: "Unknown", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            replyItem.createdAt?.let {
+                                Text(it.displayTime(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Text(replyItem.message, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
         OutlinedTextField(state = draft, label = { Text("Reply") }, modifier = Modifier.fillMaxWidth(), enabled = !saving)
     }
 }

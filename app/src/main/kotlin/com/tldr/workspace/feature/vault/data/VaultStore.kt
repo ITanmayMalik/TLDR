@@ -64,7 +64,7 @@ internal object VaultStore {
      * @param drafts Entries to write.
      * @return Updated vault and entries.
      */
-    private fun write(projectId: String, envelope: String, key: VaultUnlockKey, drafts: List<SecretDraft>): VaultState {
+    fun write(projectId: String, envelope: String, key: VaultUnlockKey, drafts: List<SecretDraft>): VaultState {
         val entries = unlock(projectId, envelope, key).entries.toMutableList()
         for (draft in drafts) {
             val label = draft.label.trim()
@@ -73,11 +73,11 @@ internal object VaultStore {
             require(draft.id == null || existing >= 0) { "Secret no longer exists." }
             val original = entries.getOrNull(existing)
             val keepsName = original?.value("name") == label &&
-                original.value("environment").ifBlank { SecretEnvironment.Development.name } == draft.environment.name
+                secretEnvironment(original.value("environment")) == draft.environment
             if (!keepsName) {
                 val duplicate = entries.withIndex().any { (index, entry) ->
-                    val environment = entry.value("environment").ifBlank { SecretEnvironment.Development.name }
-                    index != existing && entry.value("name") == label && environment == draft.environment.name
+                    val environment = secretEnvironment(entry.value("environment"))
+                    index != existing && entry.value("name") == label && environment == draft.environment
                 }
                 require(!duplicate) { "A secret with this name already exists in the selected environment." }
             }
@@ -86,6 +86,21 @@ internal object VaultStore {
             else entries[existing] = updated.put("id", draft.id)
         }
         return VaultState(VaultCrypto.encrypt(key, projectId, JSONArray(entries).toString()), entries)
+    }
+
+    /**
+     * Removes one existing secret and preserves the vault envelope format.
+     * @param projectId Scope bound to the ciphertext.
+     * @param envelope Current vault ciphertext.
+     * @param key Verified session key.
+     * @param id Secret to remove.
+     * @return Reencrypted vault and remaining entries.
+     */
+    fun delete(projectId: String, envelope: String, key: VaultUnlockKey, id: String): VaultState {
+        val entries = unlock(projectId, envelope, key).entries
+        require(entries.any { it.value("id") == id }) { "Secret no longer exists." }
+        val kept = entries.filterNot { it.value("id") == id }
+        return VaultState(VaultCrypto.encrypt(key, projectId, JSONArray(kept).toString()), kept)
     }
 
     /**

@@ -48,6 +48,7 @@ import com.tldr.workspace.core.design.EmptyPanel
 import com.tldr.workspace.core.design.EntryCard
 import com.tldr.workspace.core.design.MenuAction
 import com.tldr.workspace.core.design.TldrIcon
+import com.tldr.workspace.core.design.WorkspaceSearchField
 import com.tldr.workspace.data.WorkStatus
 import com.tldr.workspace.feature.projects.data.Project
 import com.tldr.workspace.feature.chat.data.ChatLink
@@ -118,17 +119,7 @@ internal fun ProjectsPage(
                 }
             }
             if (projects.isNotEmpty() || sharedChats.isNotEmpty()) item {
-                OutlinedTextField(
-                    state = query, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Search projects") },
-                    lineLimits = TextFieldLineLimits.SingleLine,
-                    leadingIcon = { TldrIcon(AppIcon.Search) },
-                    trailingIcon = {
-                        if (query.text.isNotEmpty()) TextButton(onClick = { query.setTextAndPlaceCursorAtEnd("") }) {
-                            Text("Clear")
-                        }
-                    },
-                )
+                WorkspaceSearchField(query, "Search projects")
             }
             val matchingChats = sharedChats.filter { it.title.contains(search, ignoreCase = true) }
             if (chatLinksFailed) item {
@@ -143,10 +134,10 @@ internal fun ProjectsPage(
             }
             when {
                 projects.isEmpty() -> item {
-                    EmptyPanel("No projects yet", "Try a sample workspace to explore notes, work, drafts, and the vault.",
+                    EmptyPanel("No projects yet", "Try a sample workspace to explore notes, work, chats, and the vault.",
                         "Open demo workspace") { if (!saving) openDemo() }
                 }
-                matching.isEmpty() -> item {
+                matching.isEmpty() && matchingChats.isEmpty() -> item {
                     EmptyPanel("No matching projects", "Try searching for another project name.", "Clear search") {
                         query.setTextAndPlaceCursorAtEnd("")
                     }

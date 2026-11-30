@@ -18,6 +18,7 @@ internal data class IssueDetails(
     val due: LocalDate? = null,
     val labels: List<String> = emptyList(),
     val assigneeUid: String = "",
+    val completedOn: LocalDate? = null,
 )
 
 internal data class IssueComment(val id: String, val author: String, val body: String, val at: Instant)
@@ -65,6 +66,7 @@ internal fun JSONObject.readIssueDetails(): IssueDetails = IssueDetails(
     due = runCatching { LocalDate.parse(value("due")) }.getOrNull(),
     labels = value("labels").split(',').map(String::trim).filter(String::isNotEmpty),
     assigneeUid = value("assigneeUid"),
+    completedOn = runCatching { LocalDate.parse(value("completedOn")) }.getOrNull(),
 )
 
 /**
@@ -83,6 +85,7 @@ internal fun JSONObject.writeIssueDetails(details: IssueDetails): Boolean {
     if (normalized.assigneeUid.isBlank()) remove("assigneeUid") else put("assigneeUid", normalized.assigneeUid)
     put("priority", normalized.priority.name)
     put("due", normalized.due?.toString().orEmpty())
+    if (normalized.completedOn == null) remove("completedOn") else put("completedOn", normalized.completedOn.toString())
     put("labels", normalized.labels.joinToString(","))
     return true
 }

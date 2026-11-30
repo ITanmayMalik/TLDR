@@ -59,14 +59,4 @@ internal object SensitiveClipboard {
         pending = null
     }
 
-    /**
-     * Reads a plain-text clip after a user explicitly requests dotenv paste.
-     * @param context Foreground Activity context.
-     * @return Clipboard text, or null if it is inaccessible or empty.
-     */
-    @MainThread
-    fun pasteDotEnv(context: Context): String? = runCatching {
-        context.getSystemService(ClipboardManager::class.java)?.primaryClip
-            ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.takeUnless { it.isBlank() }
-    }.getOrNull()
 }

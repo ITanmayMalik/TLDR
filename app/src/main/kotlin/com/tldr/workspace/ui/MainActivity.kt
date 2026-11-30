@@ -15,6 +15,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.tldr.workspace.feature.chat.data.readInviteLink
 import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
@@ -28,6 +29,7 @@ import com.tldr.workspace.core.preferences.ThemeMode
 import com.tldr.workspace.feature.account.ui.AuthModel
 import com.tldr.workspace.feature.account.ui.AuthPage
 import com.tldr.workspace.feature.account.ui.AuthStep
+import com.tldr.workspace.feature.account.ui.EmailVerificationDialog
 import com.tldr.workspace.feature.vault.ui.SensitiveClipboard
 import dagger.hilt.android.AndroidEntryPoint
 import com.tldr.workspace.feature.chat.data.ChatRepository
@@ -43,6 +45,7 @@ class MainActivity : FragmentActivity() {
     private val auth: AuthModel by viewModels()
     private var activeWorkspace: WorkspaceModel? = null
     private var incoming by mutableStateOf<IncomingNote?>(null)
+    private var invitation by mutableStateOf<String?>(null)
 
     /**
      * Connects Android lifecycle, share intents, and window protection to Compose.
@@ -53,9 +56,12 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (savedInstanceState == null || savedInstanceState.getBoolean("sharePending")) acceptIntent(intent)
+        invitation = savedInstanceState?.getString("pendingInvite") ?: readInviteLink(intent.data)
+        if (intent.action == Intent.ACTION_VIEW) intent.data?.let { auth.receiveVerificationLink(it.toString()) }
         setContent {
             val session by auth.state.collectAsStateWithLifecycle()
             val theme by auth.theme.collectAsStateWithLifecycle(initialValue = ThemeMode.System)
+            val verification by auth.emailVerification.collectAsStateWithLifecycle()
             val dark = usesDarkPalette(theme)
             SideEffect {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -85,8 +91,10 @@ class MainActivity : FragmentActivity() {
                         model, incoming, { incoming = null }, ::shareEncrypted, ::protectWindow,
                         theme, auth, ready.account, ready.username, chat,
                         signOut = { incoming = null; model.pauseCloudSync(); model.lockVault(); auth.signOut() },
+                        inviteCode = invitation, consumeInvite = { invitation = null },
                     )
                 }
+                verification?.let { EmailVerificationDialog(it, auth::dismissEmailVerification, auth::retryEmailVerification) }
             }
         }
     }
@@ -99,6 +107,8 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         acceptIntent(intent)
+        readInviteLink(intent.data)?.let { invitation = it }
+        if (intent.action == Intent.ACTION_VIEW) intent.data?.let { auth.receiveVerificationLink(it.toString()) }
     }
 
     /**
@@ -107,6 +117,7 @@ class MainActivity : FragmentActivity() {
      */
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("sharePending", incoming != null)
+        outState.putString("pendingInvite", invitation)
         super.onSaveInstanceState(outState)
     }
 

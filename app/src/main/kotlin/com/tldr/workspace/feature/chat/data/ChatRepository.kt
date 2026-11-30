@@ -7,14 +7,17 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.tldr.workspace.core.sync.ContextFirestore
 import com.tldr.workspace.feature.projects.data.ProjectAccessRepository
+import java.time.Instant
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -78,12 +81,45 @@ internal class ChatRepository @Inject constructor(private val access: ProjectAcc
     }
 
     /**
-     * Excludes links to closed projects as soon as the closure is received.
+     * Excludes links to closed or revoked projects and enriches accessible links with latest activity.
      * @param link Existing member link.
-     * @return Visible link or null after closure.
+     * @return Visible link or null after closure/revocation.
      */
     private fun visibleLink(link: ChatLink): Flow<Result<ChatLink?>> =
-        access.closed(link.id).map { result -> result.map { closed -> link.takeUnless { closed } } }
+        combine(access.closed(link.id), spaceActivity(link.id)) { closedResult, activityResult ->
+            val closedError = closedResult.exceptionOrNull()
+            val activityError = activityResult.exceptionOrNull()
+            if (closedError.isPermissionDenied() || activityError.isPermissionDenied()) {
+                return@combine Result.success(null)
+            }
+            closedError?.let { return@combine Result.failure(it) }
+            activityError?.let { return@combine Result.failure(it) }
+            if (closedResult.getOrThrow()) Result.success(null)
+            else {
+                val activity = activityResult.getOrNull()
+                Result.success(link.copy(lastMessageAt = activity?.first, lastSender = activity?.second))
+            }
+        }
+
+    /**
+     * Observes the latest message timestamp and sender on a project chat space.
+     * @param spaceId Shared chat ID.
+     * @return Latest activity pair when the space exists, or null when absent.
+     */
+    private fun spaceActivity(spaceId: String): Flow<Result<Pair<Instant?, String?>?>> = callbackFlow {
+        val registration = space(spaceId).addSnapshotListener(MetadataChanges.INCLUDE) { value, error ->
+            if (error != null) trySend(Result.failure(error))
+            else if (value != null && (value.exists() || !value.metadata.isFromCache)) {
+                val activity = if (!value.exists()) null else {
+                    val at = value.getTimestamp("lastMessageAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.toInstant()
+                    val sender = value.getString("lastSender")
+                    at to sender
+                }
+                trySend(Result.success(activity))
+            }
+        }
+        awaitClose { registration.remove() }
+    }
 
     /**
      * Enables a project's shared chat once and seats its owner.
@@ -134,8 +170,7 @@ internal class ChatRepository @Inject constructor(private val access: ProjectAcc
      * @return Joined chat ID.
      */
     suspend fun join(identity: ChatIdentity, code: String): String {
-        val normalized = code.trim().lowercase(Locale.ROOT)
-        require(runCatching { UUID.fromString(normalized).toString() }.getOrNull() == normalized) { "Enter a valid invite code." }
+        val normalized = requireNotNull(parseInviteCode(code)) { "Enter a valid invite code or link." }
         val reference = invite(normalized)
         return database.runTransaction { transaction ->
             val current = transaction.get(reference)
@@ -205,9 +240,82 @@ internal class ChatRepository @Inject constructor(private val access: ProjectAcc
         space(spaceId).collection("direct").whereArrayContains("participants", uid).limit(100).observe { documents ->
             documents.mapNotNull { document ->
                 val other = (document.get("participants") as? List<*>)?.firstOrNull { it != uid } as? String
-                other?.let { DirectChat(document.id, it) }
+                val at = document.getTimestamp("lastMessageAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.toInstant()
+                val sender = document.getString("lastSender")
+                other?.let { DirectChat(document.id, it, at, sender) }
             }
         }
+
+    /**
+     * Observes per-user archive and delete-for-me timestamps across all threads.
+     * @param uid Signed-in Firebase ID.
+     * @return Map keyed by [chatStateId].
+     */
+    fun chatStates(uid: String): Flow<Result<Map<String, UserChatState>>> =
+        statesFor(uid).limit(200).observe { documents ->
+            documents.mapNotNull { document -> document.toChatState()?.let { document.id to it } }.toMap()
+        }
+
+    /**
+     * Observes this account's archive/delete state for one group or direct thread.
+     * @param uid Signed-in Firebase ID.
+     * @param spaceId Shared project chat ID.
+     * @param directId Direct thread ID, or null for the project group.
+     * @return Per-user thread state, or null when never archived or cleared.
+     */
+    fun chatState(uid: String, spaceId: String, directId: String?): Flow<Result<UserChatState?>> = callbackFlow {
+        val registration = statesFor(uid).document(chatStateId(spaceId, directId))
+            .addSnapshotListener(MetadataChanges.INCLUDE) { value, error ->
+                if (error != null) trySend(Result.failure(error))
+                else if (value != null && (value.exists() || !value.metadata.isFromCache || value.metadata.hasPendingWrites())) {
+                    trySend(runCatching { value.toChatState() })
+                }
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /**
+     * Archives or unarchives a thread on the signed-in user's account only.
+     * @param uid Signed-in Firebase ID.
+     * @param spaceId Shared project chat ID.
+     * @param directId Direct thread ID, or null for the project group.
+     * @param archived Whether the thread is archived.
+     */
+    suspend fun setArchived(uid: String, spaceId: String, directId: String?, archived: Boolean) {
+        val reference = statesFor(uid).document(chatStateId(spaceId, directId))
+        database.runTransaction { transaction ->
+            val current = transaction.get(reference)
+            val deletedAt = if (current.exists()) current.get("deletedAt") else null
+            transaction.set(
+                reference,
+                mapOf(
+                    "spaceId" to spaceId,
+                    "directId" to directId.orEmpty(),
+                    "archivedAt" to if (archived) FieldValue.serverTimestamp() else null,
+                    "deletedAt" to deletedAt,
+                ),
+            )
+            Unit
+        }.await()
+    }
+
+    /**
+     * Clears and hides a thread for the signed-in user only.
+     * Other members retain their history, and any subsequent message reopens the thread for this user.
+     * @param uid Signed-in Firebase ID.
+     * @param spaceId Shared project chat ID.
+     * @param directId Direct thread ID, or null for the project group.
+     */
+    suspend fun deleteForMe(uid: String, spaceId: String, directId: String?) {
+        statesFor(uid).document(chatStateId(spaceId, directId)).set(
+            mapOf(
+                "spaceId" to spaceId,
+                "directId" to directId.orEmpty(),
+                "archivedAt" to null,
+                "deletedAt" to FieldValue.serverTimestamp(),
+            ),
+        ).await()
+    }
 
     /**
      * Opens or creates the unique DM between two project members.
@@ -250,17 +358,98 @@ internal class ChatRepository @Inject constructor(private val access: ProjectAcc
             .limit(PAGE_SIZE.toLong()).get(Source.SERVER).await().documents.toPage()
 
     /**
-     * Creates one text message using a unique write ID and a server-assigned time.
+     * Creates one text message using a unique write ID, server time, and activity metadata.
      * @param spaceId Shared project chat ID.
      * @param directId Private conversation ID, or null for the group.
      * @param uid Authenticated sender.
      * @param body Message to send.
+     * @param replyTo Optional message quote being replied to.
      */
-    suspend fun send(spaceId: String, directId: String?, uid: String, body: String) {
+    suspend fun send(spaceId: String, directId: String?, uid: String, body: String, replyTo: MessageReply? = null) {
         val content = body.trim()
         require(content.isNotEmpty() && content.length <= CHAT_BODY_LIMIT)
-        thread(spaceId, directId).document(UUID.randomUUID().toString()).set(
-            mapOf("sender" to uid, "body" to content, "sentAt" to FieldValue.serverTimestamp())
+        val payload = buildMap<String, Any> {
+            put("sender", uid)
+            put("body", content)
+            put("sentAt", FieldValue.serverTimestamp())
+            if (replyTo != null) {
+                val preview = replyTo.preview.trim().take(160)
+                if (replyTo.messageId.isNotBlank() && replyTo.sender.isNotBlank() && preview.isNotEmpty()) {
+                    put("replyToId", replyTo.messageId)
+                    put("replyToSender", replyTo.sender)
+                    put("replyToPreview", preview)
+                }
+            }
+        }
+        val container = if (directId == null) space(spaceId) else space(spaceId).collection("direct").document(directId)
+        database.batch().apply {
+            set(thread(spaceId, directId).document(UUID.randomUUID().toString()), payload)
+            update(container, mapOf("lastMessageAt" to FieldValue.serverTimestamp(), "lastSender" to uid))
+        }.commit().await()
+    }
+
+    /**
+     * Marks a message sent by this account as unsent and removes its text for all participants.
+     * @param spaceId Shared project chat ID.
+     * @param directId Private conversation ID, or null for the group.
+     * @param messageId Message document ID.
+     */
+    suspend fun unsend(spaceId: String, directId: String?, messageId: String) {
+        thread(spaceId, directId).document(messageId).update(
+            mapOf(
+                "body" to "",
+                "unsent" to true,
+                "unsentAt" to FieldValue.serverTimestamp(),
+                "replyToId" to FieldValue.delete(),
+                "replyToSender" to FieldValue.delete(),
+                "replyToPreview" to FieldValue.delete(),
+            ),
+        ).await()
+    }
+
+    /**
+     * Observes typing indicators and read markers for a group or direct thread.
+     * @param spaceId Shared project chat ID.
+     * @param directId Private conversation ID, or null for the group.
+     * @return Live map of participant UID to [ThreadPresence].
+     */
+    fun presence(spaceId: String, directId: String?): Flow<Result<Map<String, ThreadPresence>>> =
+        presenceCollection(spaceId, directId)
+            .limit(if (directId == null) 100L else 2L)
+            .observe { documents ->
+                documents.associate { document ->
+                    val typingAt = document.getTimestamp("typingAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDate()?.toInstant()
+                    val readAt = document.getTimestamp("readAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.toDate()?.toInstant()
+                    document.id to ThreadPresence(document.id, typingAt, readAt)
+                }
+            }
+
+    /**
+     * Publishes or clears the signed-in user's typing indicator in the active thread.
+     * @param spaceId Shared project chat ID.
+     * @param directId Private conversation ID, or null for the group.
+     * @param uid Signed-in user UID.
+     * @param typing Whether the user is actively composing.
+     */
+    suspend fun setTyping(spaceId: String, directId: String?, uid: String, typing: Boolean) {
+        presenceCollection(spaceId, directId).document(uid).set(
+            mapOf("typingAt" to if (typing) FieldValue.serverTimestamp() else null),
+            SetOptions.merge(),
+        ).await()
+    }
+
+    /**
+     * Records the signed-in user's latest read position in the active thread.
+     * @param spaceId Shared project chat ID.
+     * @param directId Private conversation ID, or null for the group.
+     * @param uid Signed-in user UID.
+     */
+    suspend fun markRead(spaceId: String, directId: String?, uid: String) {
+        presenceCollection(spaceId, directId).document(uid).set(
+            mapOf("readAt" to FieldValue.serverTimestamp()),
+            SetOptions.merge(),
         ).await()
     }
 
@@ -300,6 +489,14 @@ internal class ChatRepository @Inject constructor(private val access: ProjectAcc
         database.collection("contextAccounts").document(uid).collection("chatLinks")
 
     /**
+     * Resolves an account-private index of archived/deleted thread states.
+     * @param uid Firebase account ID.
+     * @return Collection of per-thread states.
+     */
+    private fun statesFor(uid: String): CollectionReference =
+        database.collection("contextAccounts").document(uid).collection("chatStates")
+
+    /**
      * Resolves a single invitation by code.
      * @param code Opaque invitation code.
      * @return Invitation document reference.
@@ -315,6 +512,43 @@ internal class ChatRepository @Inject constructor(private val access: ProjectAcc
     private fun thread(id: String, directId: String?): CollectionReference =
         if (directId == null) space(id).collection("groupMessages")
         else space(id).collection("direct").document(directId).collection("directMessages")
+
+    /**
+     * Resolves the presence collection for a group or DM.
+     * @param id Shared chat ID.
+     * @param directId Private conversation ID, or null for the group.
+     * @return The selected presence collection.
+     */
+    private fun presenceCollection(id: String, directId: String?): CollectionReference =
+        if (directId == null) space(id).collection("groupPresence")
+        else space(id).collection("direct").document(directId).collection("directPresence")
+
+    /**
+     * Keeps this member's stored display label in sync across active project chats after display name
+     * changes or username fallback updates.
+     * @param identity Signed-in user's current resolved chat identity.
+     */
+    suspend fun syncMemberNames(identity: ChatIdentity) {
+        val target = identity.name.trim().take(120)
+        if (target.isBlank()) return
+        val spaceIds = try {
+            linksFor(identity.uid).limit(100).get().await().documents.map { it.id }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            return
+        }
+        for (spaceId in spaceIds) {
+            try {
+                val ref = member(spaceId, identity.uid)
+                val current = ref.get().await()
+                if (current.exists() && current.getString("name") != target) {
+                    ref.update("name", target).await()
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+            }
+        }
+    }
 }
 
 /**
@@ -358,15 +592,36 @@ private fun DocumentSnapshot.toLink(): ChatLink? =
     getString("title")?.let { ChatLink(id, it, getBoolean("owner") == true) }
 
 /**
+ * Reads per-user archive/delete state from its Firestore snapshot.
+ * @return Thread state, or null when absent.
+ */
+private fun DocumentSnapshot.toChatState(): UserChatState? {
+    val spaceId = getString("spaceId") ?: return null
+    val directId = getString("directId")?.ifEmpty { null }
+    val archivedAt = getTimestamp("archivedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.toInstant()
+    val deletedAt = getTimestamp("deletedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.toInstant()
+    return UserChatState(spaceId, directId, archivedAt, deletedAt)
+}
+
+/**
  * Converts documents fetched newest first into a chronological message page.
  * @return Messages and pagination cursor.
  */
 private fun List<DocumentSnapshot>.toPage(): ChatPage {
     val messages = asReversed().mapNotNull { document ->
-        val body = document.getString("body") ?: return@mapNotNull null
+        val unsent = document.getBoolean("unsent") == true
+        val body = document.getString("body") ?: if (unsent) "" else return@mapNotNull null
         val sender = document.getString("sender") ?: return@mapNotNull null
         val time = document.getTimestamp("sentAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.toInstant()
-        ChatMessage(document.id, sender, body, time, document.metadata.hasPendingWrites())
+        val replyTo = if (!unsent) {
+            val replyId = document.getString("replyToId")
+            val replySender = document.getString("replyToSender")
+            val replyPreview = document.getString("replyToPreview")
+            if (!replyId.isNullOrBlank() && !replySender.isNullOrBlank() && !replyPreview.isNullOrBlank()) {
+                MessageReply(replyId, replySender, replyPreview)
+            } else null
+        } else null
+        ChatMessage(document.id, sender, body, time, document.metadata.hasPendingWrites(), unsent, replyTo)
     }
     val oldest = lastOrNull()?.takeUnless { it.metadata.hasPendingWrites() }
     return ChatPage(messages, oldest, size == PAGE_SIZE && oldest != null)

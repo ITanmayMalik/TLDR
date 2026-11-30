@@ -12,6 +12,26 @@ class StoryPointBurndownTest {
     private val start = LocalDate.of(2026, 11, 20)
     private val end = start.plusDays(5)
 
+    /** Weights completion by estimates across every status and never assigns points to unestimated work. */
+    @Test
+    fun completionTotalsUseStoryPointsAcrossWorkflowStates() {
+        val project = item("Project")
+        val tasks = listOf(
+            project.writeTask(null, "Task", null, "Done", "", points = 8).put("status", "Done"),
+            project.writeTask(null, "Task", null, "Not started", "", points = 5),
+            project.writeTask(null, "Task", null, "In progress", "", points = 3).put("status", "In progress"),
+            project.writeTask(null, "Task", null, "In review", "", points = 2).put("status", "In review"),
+            project.writeTask(null, "Task", null, "Unestimated", ""),
+        )
+        val issues = project.readTasks()
+        assertEquals(5, tasks.size)
+        assertEquals(StoryPointTotals(8, 10, 1), storyPointTotals(issues))
+        assertEquals(18, storyPointTotals(issues).total)
+        val reopened = issues.map { if (it.title == "Done") it.copy(status = com.tldr.workspace.data.WorkStatus.InProgress) else it }
+        assertEquals(StoryPointTotals(0, 18, 1), storyPointTotals(reopened))
+        assertEquals(StoryPointTotals(0, 0, 0), storyPointTotals(emptyList()))
+    }
+
     /** Persists story points and keeps the legacy issue metric and original baseline independent. */
     @Test
     fun privatePointsBurnByEstimateAndTrackScopeChanges() {

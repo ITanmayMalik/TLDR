@@ -1,0 +1,10 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.tldr.workspace",
+    "sha256_cert_fingerprints": [
+      "30:51:03:5D:40:4A:22:A9:8C:85:49:6F:2B:8A:39:AB:EB:5D:A8:18:4E:3F:F8:86:EE:F2:90:36:67:DF:21:02"
+    ]
+  }
+}]

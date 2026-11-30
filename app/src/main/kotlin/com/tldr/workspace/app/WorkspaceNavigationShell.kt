@@ -1,10 +1,7 @@
 package com.tldr.workspace.app
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -18,7 +15,6 @@ import androidx.compose.material3.adaptive.navigationsuite.rememberNavigationSui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -93,30 +89,23 @@ private fun WorkspaceDestinationLabel(title: String) {
 }
 
 /**
- * Places the project sections alongside the project title, above the current section.
+ * Shows compact project tools; conversations live in the workspace Chats destination.
  * @param selected Active section.
  * @param enabled Whether the sections are available for selection.
  * @param select Opens a project section.
  */
 @Composable
 internal fun ProjectSectionTabs(selected: ProjectTab, enabled: Boolean, select: (ProjectTab) -> Unit) {
-    PrimaryTabRow(selectedTabIndex = selected.ordinal) {
-        ProjectTab.entries.forEach { destination ->
+    val destinations = listOf(ProjectTab.Notes, ProjectTab.Work, ProjectTab.Vault)
+    PrimaryTabRow(selectedTabIndex = destinations.indexOf(selected).coerceAtLeast(0)) {
+        destinations.forEach { destination ->
             Tab(
                 selected = destination == selected,
                 enabled = enabled,
                 onClick = { select(destination) },
-                modifier = Modifier.heightIn(min = 52.dp),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-                ) {
-                    TldrIcon(destination.icon, Modifier.size(17.dp))
-                    Text(destination.title, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
-                }
-            }
+                modifier = Modifier.heightIn(min = 48.dp),
+                text = { Text(destination.title, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center) },
+            )
         }
     }
 }

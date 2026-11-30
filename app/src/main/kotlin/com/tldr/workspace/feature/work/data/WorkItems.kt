@@ -63,9 +63,114 @@ internal fun JSONObject.updateStatus(task: JSONObject, status: String, today: Lo
     val old = task.value("status")
     if (old == status) return
     val sprintId = task.value("sprint")
-    if (status == "Done") captureProgressBeforeReduction(sprintId, today)
-    task.put("status", status)
-    recordProgress(sprintId, today)
+    if (status == "Done") {
+        captureProgressBeforeReduction(sprintId, today)
+        val existing = runCatching { LocalDate.parse(task.value("completedOn")) }.getOrNull()
+        if (existing == null) task.put("completedOn", today.toString())
+        task.put("status", status)
+        recordProgress(sprintId, today)
+        if (existing != null && existing != today) {
+            shiftBurndownCompletionDate(sprintId, task, today, existing, today)
+        }
+    } else {
+        if (old == "Done") task.remove("completedOn")
+        task.put("status", status)
+        recordProgress(sprintId, today)
+    }
+}
+
+/**
+ * Sets or clears a task's completion date, adjusting sprint burndown history when the task is Done.
+ *
+ * @param task Work item being updated.
+ * @param completedOn Completion date, or null to clear.
+ * @param today Reporting cutoff date for historical adjustments.
+ * @return Whether the stored completion date changed.
+ */
+internal fun JSONObject.updateCompletedOn(
+    task: JSONObject,
+    completedOn: LocalDate?,
+    today: LocalDate = LocalDate.now(),
+): Boolean {
+    val previous = runCatching { LocalDate.parse(task.value("completedOn")) }.getOrNull()
+    if (previous == completedOn) return false
+    if (completedOn == null) task.remove("completedOn") else task.put("completedOn", completedOn.toString())
+    if (task.readWorkStatus() == WorkStatus.Done && previous != null && completedOn != null) {
+        shiftBurndownCompletionDate(task.value("sprint"), task, previous, completedOn, today)
+    }
+    return true
+}
+
+/**
+ * Moves a completed task's reduction between [oldDate] and [newDate] across recorded sprint history.
+ */
+private fun JSONObject.shiftBurndownCompletionDate(
+    sprintId: String,
+    task: JSONObject,
+    oldDate: LocalDate,
+    newDate: LocalDate,
+    today: LocalDate,
+) {
+    val sprint = findSprint(sprintId) ?: return
+    val start = LocalDate.parse(sprint.value("start"))
+    val end = LocalDate.parse(sprint.value("end"))
+    val cutoff = minOf(end, today)
+    if (cutoff < start || oldDate == newDate) return
+
+    fun adjustSeries(historyKey: String, peaksKey: String, openingKey: String, magnitude: Int) {
+        if (magnitude <= 0 || !sprint.has(historyKey)) return
+        val series = sprint.optJSONObject(historyKey) ?: return
+        val peaks = sprint.optJSONObject(peaksKey)
+        val entries = series.keys().asSequence().mapNotNull { key ->
+            val day = runCatching { LocalDate.parse(key) }.getOrNull() ?: return@mapNotNull null
+            val value = series.optInt(key, -1).takeIf { it >= 0 } ?: return@mapNotNull null
+            day to value
+        }.toMap()
+
+        if (newDate < oldDate) {
+            if (!newDate.isAfter(cutoff) && !newDate.isBefore(start) && !series.has(newDate.toString())) {
+                val priorValue = entries.filterKeys { it < newDate }.maxByOrNull { it.key }?.value
+                    ?: sprint.optInt(openingKey, -1).takeIf { it >= 0 }
+                if (priorValue != null) {
+                    series.put(newDate.toString(), (priorValue - magnitude).coerceAtLeast(0))
+                }
+            }
+            val windowStart = maxOf(start, newDate)
+            for ((day, value) in entries) {
+                if (day >= windowStart && day < oldDate && day <= cutoff) {
+                    series.put(day.toString(), (value - magnitude).coerceAtLeast(0))
+                }
+            }
+            if (peaks != null && peaks.has(oldDate.toString())) {
+                peaks.put(oldDate.toString(), (peaks.optInt(oldDate.toString()) - magnitude).coerceAtLeast(0))
+            }
+        } else {
+            val windowStart = maxOf(start, oldDate)
+            for ((day, value) in entries) {
+                if (day >= windowStart && day < newDate && day <= cutoff) {
+                    series.put(day.toString(), value + magnitude)
+                }
+            }
+            if (!newDate.isAfter(cutoff) && !newDate.isBefore(start) && !series.has(newDate.toString())) {
+                val baseAfterUndo = series.keys().asSequence().mapNotNull { key ->
+                    val day = runCatching { LocalDate.parse(key) }.getOrNull() ?: return@mapNotNull null
+                    val value = series.optInt(key, -1).takeIf { it >= 0 } ?: return@mapNotNull null
+                    if (day < newDate) day to value else null
+                }.maxByOrNull { it.first }?.second ?: sprint.optInt(openingKey, -1).takeIf { it >= 0 }
+                if (baseAfterUndo != null) {
+                    series.put(newDate.toString(), (baseAfterUndo - magnitude).coerceAtLeast(0))
+                }
+            }
+            if (peaks != null && peaks.has(newDate.toString())) {
+                peaks.put(newDate.toString(), peaks.optInt(newDate.toString()) + magnitude)
+            }
+        }
+    }
+
+    adjustSeries("history", "dailyPeaks", "openingScope", 1)
+    storyPoints(task.opt(STORY_POINTS))?.let { points ->
+        adjustSeries("pointHistory", "pointDailyPeaks", "pointOpeningScope", points)
+    }
 }
 
 /**

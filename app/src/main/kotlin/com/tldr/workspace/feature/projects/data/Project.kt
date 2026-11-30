@@ -11,6 +11,7 @@ internal data class Project(
     val sprints: List<Sprint>, val conversations: List<Conversation>, val hasVault: Boolean,
     val workActivity: List<WorkActivity> = emptyList(),
     val demo: Boolean = id == DEMO_ID,
+    val vaultRevision: String = "",
 )
 
 internal const val DEMO_ID = "demo-apollo"

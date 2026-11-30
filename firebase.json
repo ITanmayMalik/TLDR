@@ -1,4 +1,28 @@
 {
+  "hosting": {
+    "site": "context-haveitall",
+    "public": "hosting",
+    "ignore": ["firebase.json", "**/node_modules/**"],
+    "headers": [
+      {"source": "/join", "headers": [
+        {"key": "Referrer-Policy", "value": "no-referrer"},
+        {"key": "Cache-Control", "value": "no-store"},
+        {"key": "X-Content-Type-Options", "value": "nosniff"}
+      ]},
+      {"source": "/auth/verified", "headers": [
+        {"key": "Referrer-Policy", "value": "no-referrer"},
+        {"key": "Cache-Control", "value": "no-store"}
+      ]},
+      {"source": "/.well-known/assetlinks.json", "headers": [
+        {"key": "Content-Type", "value": "application/json"},
+        {"key": "Cache-Control", "value": "public,max-age=300"}
+      ]}
+    ],
+    "rewrites": [
+      {"source": "/join", "destination": "/join.html"},
+      {"source": "/auth/verified", "destination": "/verified.html"}
+    ]
+  },
   "firestore": {
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"

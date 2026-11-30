@@ -39,6 +39,7 @@ import com.tldr.workspace.feature.work.data.issueKey
 import com.tldr.workspace.feature.work.data.issuePrefix
 import com.tldr.workspace.feature.work.data.saveIssueDetails
 import com.tldr.workspace.feature.work.data.saveTask
+import com.tldr.workspace.feature.work.data.setCompletedOn
 import com.tldr.workspace.feature.work.data.estimateTask
 import java.time.Instant
 import java.time.LocalDate
@@ -117,6 +118,18 @@ internal fun IssuePage(
                         }
                         IssueField("Priority", issue.details.priority.name)
                         IssueField("Due date", issue.details.due?.displayDate() ?: "No due date")
+                        if (issue.status == WorkStatus.Done) {
+                            NativeDateButton(
+                                label = "Date completed",
+                                date = issue.details.completedOn ?: LocalDate.now(),
+                                enabled = !saving,
+                                showDate = issue.details.completedOn != null,
+                            ) { date ->
+                                model.save({ setCompletedOn(project.id, issue.id, date, actor) })
+                            }
+                        } else {
+                            IssueField("Date completed", issue.details.completedOn?.displayDate() ?: "Not completed")
+                        }
                         IssueField("Labels", issue.details.labels.joinToString(" · ").ifBlank { "No labels" })
                     }
                 }
@@ -161,7 +174,7 @@ internal fun IssuePage(
     if (editingPoints) StoryPointsDialog(issue.storyPoints, saving, { editingPoints = false }) { points ->
         model.save({ estimateTask(project.id, issue.id, points, actor) }) { editingPoints = false }
     }
-    if (editingFields) IssueDetailsDialog(project.id, issue.details, identity, chat, saving, { editingFields = false }) { details ->
+    if (editingFields) IssueDetailsDialog(project.id, issue.status, issue.details, identity, chat, saving, { editingFields = false }) { details ->
         model.save({ saveIssueDetails(project.id, issue.id, details, actor) }) { editingFields = false }
     }
     if (deleting) WorkRemovalDialog("task", issue.title, true, saving, { deleting = false }) {
@@ -209,7 +222,7 @@ private fun IssueField(label: String, value: String) {
  */
 @Composable
 private fun IssueDetailsDialog(
-    projectId: String, current: IssueDetails, identity: ChatIdentity, chat: ChatRepository,
+    projectId: String, status: WorkStatus, current: IssueDetails, identity: ChatIdentity, chat: ChatRepository,
     saving: Boolean, close: () -> Unit, submit: (IssueDetails) -> Unit,
 ) {
     val space = projectChatId(identity.uid, projectId)
@@ -236,6 +249,8 @@ private fun IssueDetailsDialog(
     var priority by rememberSaveable { mutableStateOf(current.priority) }
     var dueDay by rememberSaveable { mutableStateOf(current.due?.toEpochDay()) }
     val due = dueDay?.let(LocalDate::ofEpochDay)
+    var completedDay by rememberSaveable { mutableStateOf(current.completedOn?.toEpochDay()) }
+    val completedOn = completedDay?.let(LocalDate::ofEpochDay)
     AlertDialog(
         onDismissRequest = { if (!saving) close() },
         title = { Text("Edit issue details") },
@@ -252,13 +267,19 @@ private fun IssueDetailsDialog(
                 }
                 NativeDateButton("Due date", due ?: LocalDate.now(), !saving, showDate = due != null) { dueDay = it.toEpochDay() }
                 if (due != null) TextButton(onClick = { dueDay = null }, enabled = !saving) { Text("Clear due date") }
+                NativeDateButton("Date completed", completedOn ?: LocalDate.now(), !saving, showDate = completedOn != null) {
+                    completedDay = it.toEpochDay()
+                }
+                if (completedOn != null && status != WorkStatus.Done) {
+                    TextButton(onClick = { completedDay = null }, enabled = !saving) { Text("Clear date completed") }
+                }
                 BoardField("Labels, separated by commas", labels, saving, singleLine = true)
             }
         },
         confirmButton = {
             TextButton(enabled = !saving && canSaveAssignment, onClick = {
                 submit(assignee.copy(assignee = selectedMember?.name ?: assigneeName,
-                    priority = priority, due = due, labels = labels.text.toString().split(',')))
+                    priority = priority, due = due, completedOn = completedOn, labels = labels.text.toString().split(',')))
             }) { Text("Save details") }
         },
         dismissButton = { TextButton(onClick = close, enabled = !saving) { Text("Cancel") } },

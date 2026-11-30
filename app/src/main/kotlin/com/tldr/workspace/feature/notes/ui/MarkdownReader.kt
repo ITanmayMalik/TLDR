@@ -98,7 +98,7 @@ internal fun NoteReaderBlock(
     )
     val range = block.start until block.end
     val hits = remember(note.body, note.comments, block) {
-        note.comments.filter { anchorIsCurrent(it, note.body) && it.start < block.end && it.start + it.quote.length > block.start }
+        note.comments.filter { !it.resolved && anchorIsCurrent(it, note.body) && it.start < block.end && it.start + it.quote.length > block.start }
     }
     val rendered = remember(note.body, hits, block, colors) {
         markdownSpans(note.body.substring(block.start, block.end), block, hits, colors)

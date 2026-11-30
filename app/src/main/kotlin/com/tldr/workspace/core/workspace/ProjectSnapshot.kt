@@ -15,8 +15,12 @@ import org.json.JSONObject
  */
 internal fun JSONObject.toProject(): Project {
     val tasks = readTasks()
+    val vault = value("vault")
+    val revision = if (vault.isEmpty()) "" else java.security.MessageDigest.getInstance("SHA-256")
+        .digest(vault.toByteArray()).joinToString("") { "%02x".format(it) }
     return Project(
         value("id"), value("name"), readNotes(), tasks, readSprints(tasks), readConversations(),
         value("vault").isNotEmpty(), readWorkActivity(), optBoolean("demo") || value("id") == DEMO_ID,
+        revision,
     )
 }

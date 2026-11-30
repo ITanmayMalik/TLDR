@@ -44,16 +44,17 @@ import com.tldr.workspace.ui.AccountPrompt
  * @param resetPassword Sends a reset link to the account address.
  * @param syncNow Requests another sync pass.
  * @param signOut Ends the current session.
+ * @param setupTwoFactor Starts optional authenticator enrollment.
  */
 @Composable
 internal fun AccountPage(
     account: AuthAccount, username: String, displayName: String, theme: ThemeMode, authState: AuthState, sync: WorkspaceSyncStatus,
     canEditName: Boolean, canSignOut: Boolean, saveName: (String, () -> Unit) -> Unit, setTheme: (ThemeMode) -> Unit,
-    resetPassword: () -> Unit, syncNow: () -> Unit, signOut: () -> Unit,
+    resetPassword: () -> Unit, syncNow: () -> Unit, signOut: () -> Unit, setupTwoFactor: () -> Unit,
 ) {
     var prompt by rememberSaveable { mutableStateOf<AccountPrompt?>(null) }
     val close = { prompt = null }
-    val name = displayName.ifBlank { "Your account" }
+    val name = displayName.trim().ifBlank { username.trim() }.ifBlank { "Your account" }
     val signIn = when {
         account.passwordAccount && account.googleAccount -> "Google and email with password"
         account.googleAccount -> "Google"
@@ -61,8 +62,7 @@ internal fun AccountPage(
     }
     val verification = when {
         account.hasAuthenticator -> "Authenticator app is enabled"
-        account.googleAccount -> "Managed through your Google account"
-        else -> "Authenticator app is unavailable"
+        else -> "Optional for your account. Required for vault access."
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -93,7 +93,8 @@ internal fun AccountPage(
                 SettingsGroup("Profile") {
                     SettingsRow("Username", "@$username")
                     HorizontalDivider()
-                    SettingsRow("Display name", displayName.ifBlank { "Set the name shown on new notes" },
+                    SettingsRow("Display name",
+                        displayName.ifBlank { if (username.isNotBlank()) "Not set · using $username" else "Set the name shown across Bulletin" },
                         enabled = canEditName, action = { prompt = AccountPrompt.DisplayName })
                 }
             }
@@ -106,7 +107,8 @@ internal fun AccountPage(
                 SettingsGroup("Security") {
                     SettingsRow("Sign-in methods", signIn)
                     HorizontalDivider()
-                    SettingsRow("Two-factor authentication", verification)
+                    SettingsRow("Two-factor authentication", verification, enabled = !account.hasAuthenticator && !authState.busy,
+                        action = if (!account.hasAuthenticator) setupTwoFactor else null)
                     if (account.passwordAccount && account.verified && account.email.isNotBlank()) {
                         HorizontalDivider()
                         SettingsRow("Reset password", "Send a link to your account email", enabled = !authState.busy) {

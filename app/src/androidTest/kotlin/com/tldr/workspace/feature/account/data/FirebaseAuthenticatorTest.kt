@@ -11,6 +11,8 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,9 +30,12 @@ class FirebaseAuthenticatorTest {
         check(repository.currentAccount() == null) { "This test requires a signed-out Android test installation." }
         try {
             val first = repository.signIn(email, password) as SignInResult.Authorized
-            assertEquals(WorkspaceAccess.EnrollAuthenticator, first.account.workspaceAccess())
+            assertEquals(WorkspaceAccess.Ready, first.account.workspaceAccess())
+            assertFalse(repository.vaultDeviceApproved())
             val setup = repository.beginEnrollment()
             assertEquals(WorkspaceAccess.Ready, setup.enroll(codeFor(setup.key)).workspaceAccess())
+            repository.approveVaultDevice()
+            assertTrue(repository.vaultDeviceApproved())
             // Reuse across enrollment and sign-in can be rejected, so use the next code window.
             val nextWindow = (30 - Instant.now().epochSecond % 30) * 1_000 + 300
             kotlinx.coroutines.delay(nextWindow)
@@ -38,6 +43,12 @@ class FirebaseAuthenticatorTest {
             val second = repository.signIn(email, password) as SignInResult.VerifyAuthenticator
             val factor = second.challenge.choices.single()
             assertEquals(WorkspaceAccess.Ready, second.challenge.verify(factor.id, codeFor(setup.key)).workspaceAccess())
+            val nextFreshWindow = (30 - Instant.now().epochSecond % 30) * 1_000 + 300
+            kotlinx.coroutines.delay(nextFreshWindow)
+            val fresh = repository.reauthenticatePassword(password) as SignInResult.VerifyAuthenticator
+            val verified = fresh.challenge.verify(fresh.challenge.choices.single().id, codeFor(setup.key))
+            assertEquals(first.account.uid, verified.uid)
+            assertTrue(verified.hasAuthenticator)
         } finally {
             repository.signOut()
         }

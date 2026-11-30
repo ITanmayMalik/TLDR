@@ -26,6 +26,7 @@ import com.tldr.workspace.feature.vault.data.decodeSecret
 import com.tldr.workspace.feature.vault.data.exportSecret
 import com.tldr.workspace.feature.vault.data.parseDotEnv
 import com.tldr.workspace.feature.vault.data.saveSecrets
+import com.tldr.workspace.feature.vault.data.deleteSecret
 import com.tldr.workspace.feature.work.data.BugAttachment
 import com.tldr.workspace.feature.work.data.Sprint
 import com.tldr.workspace.feature.work.data.WORK_CHANGED
@@ -77,6 +78,7 @@ internal class WorkspaceModel @Inject constructor(
     private var owner: WorkspaceOwner? = null
     private var accountActive = false
     private var cloudJob: Job? = null
+    private var vaultKey: VaultUnlockKey? = null
     private val authoredBy = MutableStateFlow("")
     val noteAuthor = authoredBy.asStateFlow()
 
@@ -131,8 +133,14 @@ internal class WorkspaceModel @Inject constructor(
             val now = mutable.value
             if (now.saving || now.importing || now.projects !== previous.projects || authoredBy.value != priorName) continue
             authoredBy.value = name
+            val vaultProject = now.vault?.projectId
+            val beforeVault = now.projects.firstOrNull { it.id == vaultProject }
+            val afterVault = projects.firstOrNull { it.id == vaultProject }
+            val keepVault = beforeVault != null && afterVault?.hasVault == true &&
+                beforeVault.vaultRevision == afterVault.vaultRevision
+            if (!keepVault) { vaultKey?.close(); vaultKey = null }
             mutable.update { current ->
-                if (current.vault == null) current.copy(projects = projects)
+                if (current.vault == null || keepVault) current.copy(projects = projects)
                 else current.copy(projects = projects, vault = null, vaultFailure = null, vaultGeneration = current.vaultGeneration + 1)
             }
             return
@@ -141,6 +149,7 @@ internal class WorkspaceModel @Inject constructor(
 
     /** Releases this account's underlying Room database. */
     override fun onCleared() {
+        vaultKey?.close()
         pauseCloudSync()
         repository.close()
     }
@@ -389,6 +398,8 @@ internal class WorkspaceModel @Inject constructor(
 
     /** Drops unlocked data and invalidates results from vault work already in flight. */
     fun lockVault() {
+        vaultKey?.close()
+        vaultKey = null
         mutable.update { it.copy(vault = null, vaultFailure = null, vaultGeneration = it.vaultGeneration + 1) }
     }
 
@@ -445,7 +456,11 @@ internal class WorkspaceModel @Inject constructor(
         val entries = repository.unlock(projectId, key)
         val now = mutable.value
         if (now.vaultGeneration != generation) return false
-        if (disclose == null) mutable.update { it.copy(vault = OpenVault(projectId, entries)) }
+        if (disclose == null) {
+            vaultKey?.close()
+            vaultKey = key.copyCredential()
+            mutable.update { it.copy(vault = OpenVault(projectId, entries)) }
+        }
         else if (now.vault?.projectId == projectId) disclose() else return false
         return true
     }
@@ -462,10 +477,12 @@ internal class WorkspaceModel @Inject constructor(
                 val (_, projects) = repository.commit { createVault(project.id, password) }
                 mutable.update { it.copy(projects = projects) }
             }
-            val entries = repository.unlock(project.id, password)
+            val (key, entries) = repository.vaultSession(project.id, password)
             if (mutable.value.vaultGeneration == generation) {
+                vaultKey?.close()
+                vaultKey = key
                 mutable.update { it.copy(vault = OpenVault(project.id, entries)) }
-            }
+            } else key.close()
         }
     }
 
@@ -484,33 +501,48 @@ internal class WorkspaceModel @Inject constructor(
     }
 
     /**
-     * Updates an encrypted vault after checking its password.
-     * @param projectId Vault owner.
-     * @param password Vault password characters.
-     * @param input Source of entries to write.
-     * @param done Callback dispatched only while the vault session is current.
+     * Saves secrets using the current session key.
+     * @param projectId Unlocked project.
+     * @param input Add, edit, or import operation.
+     * @param done Called after the encrypted save succeeds.
      */
-    fun writeSecrets(projectId: String, password: CharArray, input: VaultWrite, done: () -> Unit) {
+    fun writeOpenSecrets(projectId: String, input: VaultWrite, done: () -> Unit) {
+        val key = vaultKey?.takeIf { mutable.value.vault?.projectId == projectId }?.copyCredential() ?: return
         val generation = mutable.value.vaultGeneration
-        runSave(cleanup = {
-            password.fill('\u0000')
-            if (input is VaultWrite.Transfer) input.password.fill('\u0000')
-        }, vaultProject = projectId) {
+        runSave(cleanup = { key.close(); if (input is VaultWrite.Transfer) input.password.fill('\u0000') }, vaultProject = projectId) {
             val drafts = withContext(Dispatchers.Default) {
                 when (input) {
                     is VaultWrite.Entry -> listOf(input.draft)
                     is VaultWrite.DotEnv -> parseDotEnv(input.text, input.environment)
-                    is VaultWrite.Transfer -> {
-                        val decoded = decodeSecret(input.text, input.password)
-                        listOf(SecretDraft(null, decoded.label, decoded.value, input.environment))
+                    is VaultWrite.Transfer -> decodeSecret(input.text, input.password).let {
+                        listOf(SecretDraft(null, it.label, it.value, input.environment))
                     }
                 }
             }
-            val (entries, projects) = repository.commit {
-                saveSecrets(projectId, password, drafts)
-            }
+            check(mutable.value.vaultGeneration == generation)
+            val (entries, projects) = repository.commit { saveSecrets(projectId, key, drafts) }
             mutable.update { it.copy(projects = projects) }
             if (mutable.value.vaultGeneration == generation) {
+                mutable.update { it.copy(vault = OpenVault(projectId, entries)) }
+                done()
+            }
+        }
+    }
+
+    /**
+     * Deletes a secret only after a new password verification.
+     * @param projectId Unlocked project.
+     * @param secretId Secret to remove.
+     * @param password Vault password for this deletion.
+     * @param done Called after the encrypted removal succeeds.
+     */
+    fun deleteVaultSecret(projectId: String, secretId: String, password: CharArray, done: () -> Unit) {
+        val generation = mutable.value.vaultGeneration
+        runSave(cleanup = { password.fill('\u0000') }, vaultProject = projectId) {
+            val (key, _) = repository.vaultSession(projectId, password)
+            val (entries, projects) = key.use { repository.commit { deleteSecret(projectId, it, secretId) } }
+            mutable.update { it.copy(projects = projects) }
+            if (mutable.value.vaultGeneration == generation && mutable.value.vault?.projectId == projectId) {
                 mutable.update { it.copy(vault = OpenVault(projectId, entries)) }
                 done()
             }

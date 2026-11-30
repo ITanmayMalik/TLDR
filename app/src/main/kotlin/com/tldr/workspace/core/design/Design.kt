@@ -1,13 +1,21 @@
 package com.tldr.workspace.core.design
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -16,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -27,25 +36,34 @@ import com.tldr.workspace.core.preferences.ThemeMode
 private val light = lightColorScheme(
     primary = Color(0xff425b14), onPrimary = Color.White,
     primaryContainer = Color(0xffd9f29d), onPrimaryContainer = Color(0xff263705),
-    secondary = Color(0xff535e43), secondaryContainer = Color(0xffe2eace), onSecondaryContainer = Color(0xff25301c),
+    secondary = Color(0xff535e43), onSecondary = Color.White,
+    secondaryContainer = Color(0xffe2eace), onSecondaryContainer = Color(0xff25301c),
     background = Color(0xfffaf9f2), surface = Color(0xfffaf9f2), onSurface = Color(0xff202319),
+    surfaceContainerLowest = Color(0xffffffff), surfaceContainerLow = Color(0xfff5f5eb),
     surfaceContainer = Color(0xfff0f0e5), surfaceContainerHigh = Color(0xffeaeadd),
-    onSurfaceVariant = Color(0xff45493d), outline = Color(0xff73786a),
+    surfaceContainerHighest = Color(0xffe4e4d6), surfaceVariant = Color(0xffe3e4d7),
+    onSurfaceVariant = Color(0xff45493d), outline = Color(0xff73786a), outlineVariant = Color(0xffc5c8b9),
+    surfaceTint = Color.Transparent,
 )
 private val dark = darkColorScheme(
-    primary = Color(0xffc9eb84), onPrimary = Color(0xff273806),
-    primaryContainer = Color(0xff394f15), onPrimaryContainer = Color(0xffe1f6b6),
-    secondary = Color(0xffc4cdb0), secondaryContainer = Color(0xff37422b), onSecondaryContainer = Color(0xffe2eace),
-    background = Color(0xff171a14), surface = Color(0xff171a14), onSurface = Color(0xfff1f2e8),
-    surfaceContainer = Color(0xff242820), surfaceContainerHigh = Color(0xff30362a),
-    onSurfaceVariant = Color(0xffc4cbbb), outline = Color(0xff8e9985),
+    primary = Color(0xffc9eb84), onPrimary = Color(0xff243207),
+    primaryContainer = Color(0xff30362a), onPrimaryContainer = Color(0xffe0e9d1),
+    secondary = Color(0xffc5c7cb), onSecondary = Color(0xff2d3035),
+    secondaryContainer = Color(0xff303237), onSecondaryContainer = Color(0xffe4e5e8),
+    background = Color(0xff131416), surface = Color(0xff131416), onSurface = Color(0xffeeeef0),
+    surfaceContainerLowest = Color(0xff0e0f11), surfaceContainerLow = Color(0xff1b1c1f),
+    surfaceContainer = Color(0xff212225), surfaceContainerHigh = Color(0xff2b2c30),
+    surfaceContainerHighest = Color(0xff35363a), surfaceVariant = Color(0xff34363a),
+    onSurfaceVariant = Color(0xffc2c3c8), outline = Color(0xff8c8f97), outlineVariant = Color(0xff414349),
+    surfaceTint = Color.Transparent,
 )
 
 internal enum class AppIcon {
     Notes, Work, Drafts, Vault, Back, Add, Switch, Search, Arrow, Import, Appearance,
     Home, Projects, Insights, Activity, Bug, More, Error, Account,
     StatusNotStarted, StatusInProgress, StatusInReview, StatusDone,
-    Share, Delete,
+    Share, Delete, Reply, Archive, Send, Copy, Close, Group, PersonAdd, PersonRemove,
+    Check, DoubleCheck,
 }
 
 /**
@@ -92,8 +110,18 @@ internal fun WorkspaceSheet(dismiss: () -> Unit, canDismiss: Boolean = true, con
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         contentWindowInsets = { WindowInsets.safeDrawing },
     ) {
+        val contentProgress = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            contentProgress.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+        }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.88f), content = content)
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.88f).graphicsLayer {
+                    alpha = contentProgress.value
+                    translationY = (1f - contentProgress.value) * 20.dp.toPx()
+                },
+                content = content,
+            )
         }
     }
 }
@@ -257,6 +285,69 @@ internal fun TldrIcon(icon: AppIcon, modifier: Modifier = Modifier) {
                 line(10f, 10f, 10f, 17f)
                 line(14f, 10f, 14f, 17f)
             }
+            AppIcon.Reply -> {
+                line(9f, 9f, 4f, 13f)
+                line(4f, 13f, 9f, 17f)
+                line(4f, 13f, 15f, 13f)
+                drawArc(color, -90f, 90f, false, Offset(11f * unit, 13f * unit), Size(8f * unit, 8f * unit),
+                    style = Stroke(stroke, cap = StrokeCap.Round))
+            }
+            AppIcon.Archive -> {
+                box(4f, 5f, 16f, 4f)
+                box(5f, 9f, 14f, 11f)
+                line(10f, 13f, 14f, 13f)
+            }
+            AppIcon.Send -> {
+                val plane = Path().apply {
+                    moveTo(3f * unit, 11.5f * unit)
+                    lineTo(21f * unit, 4f * unit)
+                    lineTo(14.5f * unit, 21f * unit)
+                    lineTo(11f * unit, 13.5f * unit)
+                    close()
+                }
+                drawPath(plane, color, style = Stroke(stroke))
+                line(11f, 13.5f, 21f, 4f)
+            }
+            AppIcon.Copy -> {
+                box(8f, 8f, 11f, 12f)
+                line(5f, 15f, 5f, 5f)
+                line(5f, 5f, 15f, 5f)
+            }
+            AppIcon.Close -> {
+                line(6f, 6f, 18f, 18f)
+                line(18f, 6f, 6f, 18f)
+            }
+            AppIcon.Group -> {
+                drawCircle(color, 2.5f * unit, Offset(9f * unit, 8.5f * unit), style = Stroke(stroke))
+                drawArc(color, 200f, 140f, false, Offset(4f * unit, 13.5f * unit),
+                    Size(10f * unit, 6.5f * unit), style = Stroke(stroke, cap = StrokeCap.Round))
+                drawCircle(color, 2.1f * unit, Offset(15.8f * unit, 9.5f * unit), style = Stroke(stroke))
+                drawArc(color, 250f, 95f, false, Offset(12.2f * unit, 14f * unit),
+                    Size(7.8f * unit, 5.5f * unit), style = Stroke(stroke, cap = StrokeCap.Round))
+            }
+            AppIcon.PersonAdd -> {
+                drawCircle(color, 2.5f * unit, Offset(9.5f * unit, 8.5f * unit), style = Stroke(stroke))
+                drawArc(color, 200f, 140f, false, Offset(4.5f * unit, 13.5f * unit),
+                    Size(10f * unit, 6.5f * unit), style = Stroke(stroke, cap = StrokeCap.Round))
+                line(17.5f, 9f, 17.5f, 15f)
+                line(14.5f, 12f, 20.5f, 12f)
+            }
+            AppIcon.PersonRemove -> {
+                drawCircle(color, 2.5f * unit, Offset(9.5f * unit, 8.5f * unit), style = Stroke(stroke))
+                drawArc(color, 200f, 140f, false, Offset(4.5f * unit, 13.5f * unit),
+                    Size(10f * unit, 6.5f * unit), style = Stroke(stroke, cap = StrokeCap.Round))
+                line(15f, 12f, 20.5f, 12f)
+            }
+            AppIcon.Check -> {
+                line(5.5f, 12.5f, 9.8f, 16.8f)
+                line(9.8f, 16.8f, 18.5f, 7.5f)
+            }
+            AppIcon.DoubleCheck -> {
+                line(3.2f, 12.8f, 7.2f, 16.8f)
+                line(7.2f, 16.8f, 14.8f, 8.2f)
+                line(10.2f, 14.8f, 12.2f, 16.8f)
+                line(12.2f, 16.8f, 20.5f, 7.8f)
+            }
         }
     }
 }
@@ -276,6 +367,10 @@ internal fun WorkspaceBar(
     switch: () -> Unit, account: (() -> Unit)? = null,
 ) {
     TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
         navigationIcon = {
             if (canGoBack) IconButton(onClick = back, modifier = Modifier.accessibleLabel("Back")) {
                 TldrIcon(AppIcon.Back)
@@ -287,13 +382,51 @@ internal fun WorkspaceBar(
                     modifier = Modifier.weight(1f, fill = false))
                 Spacer(Modifier.width(6.dp))
                 TldrIcon(AppIcon.Switch)
-            } else Text(title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            } else Text(
+                title,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         },
         actions = {
             if (account != null) IconButton(onClick = account, modifier = Modifier.accessibleLabel("Account & settings")) {
                 TldrIcon(AppIcon.Account)
             }
         },
+    )
+}
+
+/**
+ * Displays a consistent single-line search input with a clear action when text is entered.
+ * @param query Search text and cursor selection.
+ * @param label Accessible field label.
+ * @param modifier Layout and spacing overrides.
+ * @param containerColor Optional container fill when placed over tinted surfaces.
+ */
+@Composable
+internal fun WorkspaceSearchField(
+    query: TextFieldState,
+    label: String,
+    modifier: Modifier = Modifier,
+    containerColor: Color = Color.Unspecified,
+) {
+    val colors = if (containerColor == Color.Unspecified) OutlinedTextFieldDefaults.colors()
+    else OutlinedTextFieldDefaults.colors(focusedContainerColor = containerColor, unfocusedContainerColor = containerColor)
+    OutlinedTextField(
+        state = query,
+        modifier = modifier.fillMaxWidth(),
+        label = { Text(label) },
+        leadingIcon = { TldrIcon(AppIcon.Search) },
+        trailingIcon = {
+            if (query.text.isNotEmpty()) TextButton(onClick = { query.setTextAndPlaceCursorAtEnd("") }) {
+                Text("Clear")
+            }
+        },
+        lineLimits = TextFieldLineLimits.SingleLine,
+        shape = MaterialTheme.shapes.large,
+        colors = colors,
     )
 }
 

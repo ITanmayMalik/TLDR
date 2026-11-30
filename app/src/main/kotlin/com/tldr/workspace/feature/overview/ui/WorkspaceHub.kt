@@ -3,7 +3,7 @@ package com.tldr.workspace.feature.overview.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
@@ -11,6 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -20,6 +22,7 @@ import com.tldr.workspace.core.design.EmptyPanel
 import com.tldr.workspace.core.design.EntryCard
 import com.tldr.workspace.core.design.MenuAction
 import com.tldr.workspace.core.design.TldrIcon
+import com.tldr.workspace.core.design.WorkspaceSearchField
 import com.tldr.workspace.core.design.accessibleLabel
 import com.tldr.workspace.core.design.headingLabel
 import com.tldr.workspace.core.workspace.Workspace
@@ -73,6 +76,7 @@ internal fun WorkspaceHub(
             }
         }.sortedByDescending { it.event.at }
     }
+    val openCount = remember(issues) { issues.count { it.issue.status != WorkStatus.Done } }
     val assignments = remember(issues, accountUid, actor) {
         issues.filter {
             it.issue.status != WorkStatus.Done && it.issue.details.isAssignedTo(accountUid, actor)
@@ -92,9 +96,18 @@ internal fun WorkspaceHub(
                     item {
                         Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer) {
                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Your workspace", Modifier.headingLabel(), style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.SemiBold)
-                                HubSearch(query)
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Your workspace", Modifier.headingLabel(), style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.SemiBold)
+                                    if (projects.isNotEmpty()) {
+                                        Text(
+                                            "${projects.size} ${if (projects.size == 1) "project" else "projects"} · $openCount open",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                    }
+                                }
+                                HubSearch(query, onAccent = true)
                             }
                         }
                     }
@@ -169,7 +182,7 @@ internal fun WorkspaceHub(
                 }
                 HubTab.Insights -> {
                     item { StatusBreakdown("Workspace overview", issues.map { it.issue }) }
-                    item { HubHeading("Assigned to me", "All work", showAllWork) }
+                    item { HubHeading("Assigned to me", "All Works", showAllWork) }
                     if (assignments.isEmpty()) item {
                         EmptyPanel("No open assignments", "Open issues assigned to you will appear here.")
                     }
@@ -181,14 +194,7 @@ internal fun WorkspaceHub(
                         }
                     }
                 }
-                HubTab.Activity -> {
-                    if (activity.isEmpty()) item {
-                        EmptyPanel("No issue activity yet", "New issues, comments, and updates made on this device will appear here.")
-                    } else {
-                        items(activity, key = { it.event.id }) { HubEvent(it, pick) }
-                    }
-                }
-                HubTab.Projects -> Unit
+                HubTab.Projects, HubTab.Chats -> Unit
             }
         }
     }
@@ -199,10 +205,12 @@ internal fun WorkspaceHub(
  * @param query Search text and selection.
  */
 @Composable
-private fun HubSearch(query: TextFieldState) {
-    OutlinedTextField(state = query, label = { Text("Search") }, leadingIcon = { TldrIcon(AppIcon.Search) },
-        modifier = Modifier.fillMaxWidth(), lineLimits = TextFieldLineLimits.SingleLine,
-        shape = MaterialTheme.shapes.large)
+private fun HubSearch(query: TextFieldState, onAccent: Boolean = false) {
+    WorkspaceSearchField(
+        query,
+        "Search",
+        containerColor = if (onAccent) MaterialTheme.colorScheme.surface else Color.Unspecified,
+    )
 }
 
 /**
@@ -308,8 +316,11 @@ internal fun StatusBreakdown(title: String, issues: List<WorkItem>) {
                     Text(status.storedValue, style = MaterialTheme.typography.labelLarge)
                     Text(count.toString(), style = MaterialTheme.typography.labelLarge)
                 }
-                LinearProgressIndicator(progress = { count.toFloat() / issues.size.coerceAtLeast(1) },
-                    modifier = Modifier.fillMaxWidth().accessibleLabel(status.storedValue))
+                LinearProgressIndicator(
+                    progress = { count.toFloat() / issues.size.coerceAtLeast(1) },
+                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).accessibleLabel(status.storedValue),
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                )
             }
         }
     }

@@ -6,7 +6,7 @@ private val comment = Regex("""\s+#""")
 
 /**
  * Reads dotenv assignments into a single vault batch.
- * @param document Pasted dotenv source.
+ * @param document Imported dotenv source.
  * @param environment Destination for the entries.
  * @return Parsed entries in source order.
  */

@@ -24,8 +24,8 @@ import kotlinx.serialization.Serializable
 
 @kotlinx.serialization.Serializable
 internal enum class HubTab(val label: String, val icon: AppIcon) {
-    Home("Home", AppIcon.Home), Projects("Projects", AppIcon.Projects), Work("All work", AppIcon.Work),
-    Insights("Insights", AppIcon.Insights), Activity("Activity", AppIcon.Activity),
+    Home("Home", AppIcon.Home), Projects("Projects", AppIcon.Projects), Work("All Works", AppIcon.Work),
+    Insights("Insights", AppIcon.Insights), @kotlinx.serialization.SerialName("Activity") Chats("Chats", AppIcon.Drafts),
 }
 
 @kotlinx.serialization.Serializable

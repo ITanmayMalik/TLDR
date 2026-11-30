@@ -9,11 +9,11 @@ class WorkspaceAccessTest {
         verified = true, hasAuthenticator = true,
     )
 
-    /** Blocks password accounts until email verification and authenticator enrollment are complete. */
+    /** Requires verified email while making authenticator enrollment optional for workspace access. */
     @Test
-    fun passwordAccountMustVerifyEmailAndEnroll() {
+    fun passwordAccountMustVerifyEmail() {
         assertEquals(WorkspaceAccess.VerifyEmail, passwordAccount.copy(verified = false).workspaceAccess())
-        assertEquals(WorkspaceAccess.EnrollAuthenticator, passwordAccount.copy(hasAuthenticator = false).workspaceAccess())
+        assertEquals(WorkspaceAccess.Ready, passwordAccount.copy(hasAuthenticator = false).workspaceAccess())
         assertEquals(WorkspaceAccess.Ready, passwordAccount.workspaceAccess())
     }
 
@@ -23,6 +23,6 @@ class WorkspaceAccessTest {
         val google = passwordAccount.copy(passwordAccount = false, googleAccount = true, hasAuthenticator = false)
         assertEquals(WorkspaceAccess.Ready, google.workspaceAccess())
         assertEquals(WorkspaceAccess.Unsupported, google.copy(googleAccount = false).workspaceAccess())
-        assertEquals(WorkspaceAccess.EnrollAuthenticator, google.copy(passwordAccount = true).workspaceAccess())
+        assertEquals(WorkspaceAccess.Ready, google.copy(passwordAccount = true).workspaceAccess())
     }
 }

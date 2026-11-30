@@ -32,6 +32,9 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.channels.Channel
+import com.tldr.workspace.feature.account.data.isEmailVerificationReturnLink
 import kotlinx.coroutines.launch
 
 internal enum class LoginForm(val title: String) {
@@ -63,12 +66,75 @@ internal class AuthModel @Inject constructor(
     val state = mutable.asStateFlow()
     val theme = appearance.theme
     val supportsGoogle = auth.supportsGoogle
+    val vaultSecurity = com.tldr.workspace.feature.account.data.VaultAccountSecurity(auth)
+    private val verificationRequests = Channel<String>(Channel.CONFLATED)
+    private val verification = MutableStateFlow<EmailVerificationState?>(null)
+    val emailVerification = verification.asStateFlow()
+    private var lastVerificationCode: String? = null
+    private var verifiedCode: String? = null
+    private var verifiedAccountId: String? = null
+
+    /**
+     * Queues a clicked verification link after any active sign-in finishes.
+     * @param link HTTPS link supplied by Android.
+     */
+    fun receiveVerificationLink(link: String) {
+        if (isEmailVerificationReturnLink(link)) {
+            if (auth.currentAccount() != null) checkVerification()
+            return
+        }
+        val code = auth.verificationCode(link) ?: return
+        if (lastVerificationCode == code && verification.value != null) return
+        verificationRequests.trySend(code)
+    }
+
+    /** Closes the email action result. */
+    fun dismissEmailVerification() { if (verification.value?.busy != true) verification.value = null }
+
+    /** Retries the current email action after a transient connection failure. */
+    fun retryEmailVerification() { lastVerificationCode?.let { verificationRequests.trySend(it) } }
+
+    /** Refreshes security metadata without replacing the open workspace. */
+    fun refreshAccountSecurity() {
+        val current = mutable.value.step as? AuthStep.Ready ?: return
+        val account = auth.currentAccount() ?: return
+        if (account.uid == current.account.uid) mutable.update { it.copy(step = current.copy(account = account)) }
+    }
     private var challenge: AuthenticatorChallenge? = null
     private var enrollment: AuthenticatorEnrollment? = null
 
     init {
         show(if (auth.configured) stepFor(auth.currentAccount()) else AuthStep.Unconfigured)
         retryUsername()
+        viewModelScope.launch {
+            for (code in verificationRequests) {
+                state.first { !it.busy }
+                lastVerificationCode = code
+                verification.value = EmailVerificationState(true, false, "Confirming your email with Bulletin.")
+                mutable.update { it.copy(busy = true) }
+                try {
+                    val result = if (code != verifiedCode) {
+                        val verified = auth.verifyEmailCode(code)
+                        verifiedCode = code
+                        verifiedAccountId = verified.account?.uid
+                        verified
+                    } else com.tldr.workspace.feature.account.data.VerifiedEmail(
+                        auth.currentAccount()?.takeIf { it.uid == verifiedAccountId && it.verified })
+                    result.account?.let { openAccount(it) }
+                    verification.value = EmailVerificationState(false, false,
+                        if (result.account == null) "Your email is verified. Sign in with the verified address to continue."
+                        else "Your email is verified. Continue in Bulletin.")
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    val transient = error is FirebaseNetworkException || error is IOException ||
+                        error is FirebaseFirestoreException
+                    verification.value = EmailVerificationState(false, true,
+                        if (transient) "Check your connection, then retry this verification."
+                        else "This link has expired, was already used, or is invalid. Request a new verification email or check your email status.",
+                        retry = transient)
+                } finally { mutable.update { it.copy(busy = false) } }
+            }
+        }
         if (auth.configured) viewModelScope.launch {
             auth.observeAccount().collect { account ->
                 val current = mutable.value
@@ -244,6 +310,7 @@ internal class AuthModel @Inject constructor(
                 pendingSetup != null -> pendingSetup.enroll(code)
                 else -> return@runAuth
             }
+            auth.approveVaultDevice()
             enrollment = null
             challenge = null
             openAccount(account)

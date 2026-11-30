@@ -7,8 +7,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tldr.workspace.core.design.ActionHeading
 import com.tldr.workspace.core.design.ActionMenu
@@ -78,6 +80,12 @@ private fun SharedWorkBoard(chat: ChatRepository, identity: ChatIdentity, link: 
     var estimatingIssue by rememberSaveable(link.id, issueId) { mutableStateOf(false) }
     var removal by remember(link.id) { mutableStateOf<Removal?>(null) }
     var message by remember(link.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(message) {
+        if (message != null) {
+            delay(4_000L)
+            message = null
+        }
+    }
     val records = issues?.getOrNull().orEmpty()
     val roster = members?.getOrNull()
     val rosterMessage = when {
@@ -102,57 +110,61 @@ private fun SharedWorkBoard(chat: ChatRepository, identity: ChatIdentity, link: 
         }
     }
     val label: (String) -> String = { kind -> if (link.owner) "Delete $kind" else "Ask owner to delete $kind" }
-    LazyColumn(
-        Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            ActionHeading("Shared work", link.title) {
-                Button({ creatingIssue = WorkType.Task }, enabled = !task.busy) { Text("Add task") }
-                ActionMenu("Shared work actions", !task.busy, buildList {
-                    add(MenuAction("New sprint") { creatingSprint = true })
-                    add(MenuAction("Report bug") { creatingIssue = WorkType.Bug })
-                    (if (showReports) reportSprint else sprint)?.let { selectedSprint ->
-                        add(MenuAction(label("sprint")) { removal = Removal("sprint", selectedSprint.title, selectedSprint.id) })
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            Modifier.widthIn(max = 960.dp).fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                ActionHeading("Shared work", link.title) {
+                    Button({ creatingIssue = WorkType.Task }, enabled = !task.busy) { Text("Add task") }
+                    ActionMenu("Shared work actions", !task.busy, buildList {
+                        add(MenuAction("New sprint") { creatingSprint = true })
+                        add(MenuAction("Report bug") { creatingIssue = WorkType.Bug })
+                        (if (showReports) reportSprint else sprint)?.let { selectedSprint ->
+                            add(MenuAction(label("sprint")) { removal = Removal("sprint", selectedSprint.title, selectedSprint.id) })
+                        }
+                        if (link.owner && deleteProject != null) add(MenuAction("Delete project", deleteProject))
+                        if (!link.owner) add(MenuAction(label("project")) { removal = Removal("project", link.title) })
+                    })
+                }
+                ChatTaskError(task)
+                message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!showReports, { showReports = false }, { Text("Board") })
+                    FilterChip(showReports, { showReports = true }, { Text("Reports") })
+                }
+            }
+            when {
+                issues?.isFailure == true || sprints?.isFailure == true -> item {
+                    EmptyPanel("Shared board could not load", "Check your connection and project access.", "Retry") { retry++ }
+                }
+                issues == null || sprints == null -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                showReports -> {
+                    if (reportSprint == null) item { EmptyPanel("No sprints yet", "Create a sprint to track remaining story points.") }
+                    else {
+                        item {
+                            BoardMenu(reportSprint.title, sprintRecords.map(SharedSprint::title), !task.busy) {
+                                reportSprintId = sprintRecords[it].id
+                            }
+                        }
+                        item {
+                            key(reportSprint.id) { SharedSprintReport(repository, link.id, reportSprint, records, projectTitle = link.title) }
+                        }
                     }
-                    if (link.owner && deleteProject != null) add(MenuAction("Delete project", deleteProject))
-                    if (!link.owner) add(MenuAction(label("project")) { removal = Removal("project", link.title) })
-                })
-            }
-            ChatTaskError(task)
-            message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!showReports, { showReports = false }, { Text("Board") })
-                FilterChip(showReports, { showReports = true }, { Text("Reports") })
-            }
-        }
-        when {
-            issues?.isFailure == true || sprints?.isFailure == true -> item {
-                EmptyPanel("Shared board could not load", "Check your connection and project access.", "Retry") { retry++ }
-            }
-            issues == null || sprints == null -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            showReports -> {
-                if (reportSprint == null) item { EmptyPanel("No sprints yet", "Create a sprint to track remaining story points.") }
-                else {
+                }
+                else -> {
                     item {
-                        BoardMenu(reportSprint.title, sprintRecords.map(SharedSprint::title), !task.busy) {
-                            reportSprintId = sprintRecords[it].id
+                        BoardMenu(sprint?.title ?: "Backlog", listOf("Backlog") + sprintRecords.map(SharedSprint::title), !task.busy) {
+                            sprintId = sprintRecords.getOrNull(it - 1)?.id
                         }
                     }
                     item {
-                        key(reportSprint.id) { SharedSprintReport(repository, link.id, reportSprint, records) }
-                    }
-                }
-            }
-            else -> {
-                item {
-                    BoardMenu(sprint?.title ?: "Backlog", listOf("Backlog") + sprintRecords.map(SharedSprint::title), !task.busy) {
-                        sprintId = sprintRecords.getOrNull(it - 1)?.id
-                    }
-                }
-                item {
-                    IssueLanes(link.id, WorkStatus.entries, grouped, false, move, null) { issue ->
-                        val assignee = issue.details.assigneeLabel(roster).takeUnless { issue.details.assigneeUid.isBlank() }.orEmpty()
-                        WorkListRow(issue, issue.id.take(8).uppercase(), assignee) { issueId = issue.id }
+                        IssueLanes(link.id, WorkStatus.entries, grouped, false, move, null) { issue ->
+                            val assignee = issue.details.assigneeLabel(roster).takeUnless { issue.details.assigneeUid.isBlank() }.orEmpty()
+                            WorkListRow(issue, issue.id.take(8).uppercase(), assignee) { issueId = issue.id }
+                        }
                     }
                 }
             }
@@ -165,7 +177,7 @@ private fun SharedWorkBoard(chat: ChatRepository, identity: ChatIdentity, link: 
         }
     }
     creatingIssue?.let { type ->
-        TaskDialog(null, task.busy, { creatingIssue = null }) { title, body, points ->
+        TaskDialog(null, task.busy, { creatingIssue = null }, type = type) { title, body, points ->
             task.run("Could not add the issue. Check project access and the text length.") {
                 repository.addIssue(link.id, identity.uid, title, body, type, (if (showReports) reportSprint else sprint)?.id, points)
                 creatingIssue = null
@@ -175,6 +187,7 @@ private fun SharedWorkBoard(chat: ChatRepository, identity: ChatIdentity, link: 
     if (selected != null && removal == null && !estimatingIssue) SharedIssueSheet(
         selected, sprintRecords, roster, rosterMessage, { retry++ }, identity.uid, task, { issueId = null },
         label(if (selected.type == WorkType.Bug) "bug report" else "task"),
+        destructive = link.owner,
         move = { move(selected.id, it) },
         assign = { destination ->
             task.run("Could not move the issue.") { repository.assign(link.id, selected.id, destination) }
@@ -186,6 +199,9 @@ private fun SharedWorkBoard(chat: ChatRepository, identity: ChatIdentity, link: 
             }
         },
         editEstimate = { estimatingIssue = true },
+        setCompletedOn = { date ->
+            task.run("Could not update the completion date.") { repository.setCompletedOn(link.id, selected.id, date) }
+        },
         remove = { removal = Removal(if (selected.type == WorkType.Bug) "bug report" else "task", selected.title, selected.id) },
     )
     if (selected != null && estimatingIssue) {
@@ -230,14 +246,15 @@ private fun SharedWorkBoard(chat: ChatRepository, identity: ChatIdentity, link: 
  * @param assign Updates the sprint assignment.
  * @param assignMember Updates or clears the assignee.
  * @param editEstimate Opens the story points editor.
+ * @param setCompletedOn Updates or clears the completion date.
  * @param remove Opens confirmation for the role-aware action.
  */
 @Composable
 private fun SharedIssueSheet(
     issue: WorkItem, sprints: List<SharedSprint>, members: List<ChatMember>?, rosterMessage: String?,
     retryMembers: () -> Unit, currentUid: String, task: ChatTask, dismiss: () -> Unit, removeLabel: String,
-    move: (WorkStatus) -> Unit, assign: (String?) -> Unit, assignMember: (ChatMember?) -> Unit, editEstimate: () -> Unit,
-    remove: () -> Unit,
+    destructive: Boolean = false, move: (WorkStatus) -> Unit, assign: (String?) -> Unit,
+    assignMember: (ChatMember?) -> Unit, editEstimate: () -> Unit, setCompletedOn: (LocalDate?) -> Unit, remove: () -> Unit,
 ) {
     WorkspaceSheet(dismiss, canDismiss = !task.busy) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -261,8 +278,19 @@ private fun SharedIssueSheet(
                 TextButton(retryMembers, enabled = !task.busy) { Text("Retry members") }
             }
             OutlinedButton(editEstimate, enabled = !task.busy) { Text("Story points · ${issue.storyPoints ?: "Unestimated"}") }
+            NativeDateButton(
+                label = "Date completed",
+                date = issue.details.completedOn ?: LocalDate.now(),
+                enabled = !task.busy,
+                showDate = issue.details.completedOn != null,
+            ) { date -> setCompletedOn(date) }
+            if (issue.details.completedOn != null && issue.status != WorkStatus.Done) {
+                TextButton(onClick = { setCompletedOn(null) }, enabled = !task.busy) { Text("Clear date completed") }
+            }
             ChatTaskError(task)
-            TextButton(remove, enabled = !task.busy) { Text(removeLabel) }
+            TextButton(remove, enabled = !task.busy) {
+                Text(removeLabel, color = if (destructive && !task.busy) MaterialTheme.colorScheme.error else LocalContentColor.current)
+            }
         }
     }
 }

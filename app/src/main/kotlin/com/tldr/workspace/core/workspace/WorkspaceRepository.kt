@@ -248,6 +248,21 @@ internal class WorkspaceRepository @Inject constructor(@ApplicationContext priva
     }
 
     /**
+     * Verifies the password and returns a credential for this unlocked session.
+     * @param projectId Owning project.
+     * @param password Submitted vault password.
+     * @return Key and authenticated entries. The caller must close the key.
+     */
+    suspend fun vaultSession(projectId: String, password: CharArray): Pair<VaultUnlockKey, List<Secret>> = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val envelope = readProjects().requireItem(projectId).value("vault")
+            val key = VaultCrypto.deriveForVault(password, envelope)
+            try { key to VaultStore.unlock(projectId, envelope, key).entries.map { it.toSecret() } }
+            catch (error: Exception) { key.close(); throw error }
+        }
+    }
+
+    /**
      * Opens the committed vault with a credential released by device biometrics.
      * @param projectId Project that owns the vault.
      * @param key Live vault credential.

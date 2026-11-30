@@ -58,9 +58,12 @@ internal class VaultBiometrics(private val activity: FragmentActivity) {
      * @param projectId Project that owns the authorization key.
      * @param reason Description shown in the system prompt.
      * @param enrollment Whether to create a new key for the opt-in.
+     * @param allowPasswordFallback Whether the prompt may offer password confirmation.
      * @return Verified, declined, or eligible for password confirmation.
      */
-    suspend fun authenticate(projectId: String, reason: String, enrollment: Boolean = false): VaultBiometricResult {
+    suspend fun authenticate(
+        projectId: String, reason: String, enrollment: Boolean = false, allowPasswordFallback: Boolean = true,
+    ): VaultBiometricResult {
         if (!available()) return VaultBiometricResult.UsePassword
         var verified = false
         return try {
@@ -70,7 +73,7 @@ internal class VaultBiometrics(private val activity: FragmentActivity) {
                 if (key == null) null
                 else Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
             } ?: return VaultBiometricResult.UsePassword
-            val result = when (val authorization = activity.authorizeVaultCipher(reason, cipher)) {
+            val result = when (val authorization = activity.authorizeVaultCipher(reason, cipher, allowPasswordFallback)) {
                 is VaultPromptResult.Authorized -> withContext(Dispatchers.IO) {
                     authorization.cipher.doFinal(ByteArray(0)).fill(0)
                     VaultBiometricResult.Verified
@@ -130,9 +133,12 @@ internal class VaultBiometrics(private val activity: FragmentActivity) {
  * Requests a strong biometric for a single Keystore operation.
  * @param reason Description shown in the Android prompt.
  * @param cipher Operation requiring biometric authorization.
+ * @param allowPasswordFallback Whether to offer a password route after cancellation.
  * @return Authorized cipher, cancellation, or a request to use the password.
  */
-internal suspend fun FragmentActivity.authorizeVaultCipher(reason: String, cipher: Cipher): VaultPromptResult =
+internal suspend fun FragmentActivity.authorizeVaultCipher(
+    reason: String, cipher: Cipher, allowPasswordFallback: Boolean = true,
+): VaultPromptResult =
     withContext(Dispatchers.Main.immediate) {
         suspendCancellableCoroutine { run ->
             val executor = ContextCompat.getMainExecutor(this@authorizeVaultCipher)
@@ -156,14 +162,14 @@ internal suspend fun FragmentActivity.authorizeVaultCipher(reason: String, ciphe
                     if (!run.isActive) return
                     run.resume(when (errorCode) {
                         BiometricPrompt.ERROR_CANCELED, BiometricPrompt.ERROR_USER_CANCELED -> VaultPromptResult.Dismissed
-                        else -> VaultPromptResult.UsePassword
+                        else -> if (allowPasswordFallback) VaultPromptResult.UsePassword else VaultPromptResult.Dismissed
                     })
                 }
             })
             val info = BiometricPrompt.PromptInfo.Builder()
                 .setTitle("Verify your identity").setSubtitle(reason)
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-                .setNegativeButtonText("Use password")
+                .setNegativeButtonText(if (allowPasswordFallback) "Use password" else "Cancel")
                 .build()
             run.invokeOnCancellation { executor.execute { prompt.cancelAuthentication() } }
             if (run.isActive) prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))

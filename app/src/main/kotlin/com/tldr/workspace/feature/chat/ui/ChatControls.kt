@@ -4,14 +4,21 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import com.tldr.workspace.feature.chat.data.ChatMember
+import com.tldr.workspace.feature.chat.data.inviteLink
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -61,9 +68,9 @@ internal fun JoinChatDialog(dismiss: () -> Unit, join: suspend (String) -> Unit)
         title = { Text("Join project chat") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Use the code your teammate shared. Sign in with the email they invited.")
+                Text("Paste the invite code or link your teammate shared. Sign in with the email they invited.")
                 OutlinedTextField(
-                    state = code, label = { Text("Invite code") }, enabled = !task.busy,
+                    state = code, label = { Text("Invite code or link") }, enabled = !task.busy,
                     modifier = Modifier.fillMaxWidth(), lineLimits = TextFieldLineLimits.SingleLine,
                 )
                 ChatTaskError(task)
@@ -92,6 +99,7 @@ internal fun InviteChatDialog(dismiss: () -> Unit, invite: suspend (String) -> S
     var code by rememberSaveable { mutableStateOf<String?>(null) }
     var copied by rememberSaveable { mutableStateOf(false) }
     var shareFailed by remember { mutableStateOf(false) }
+    var emailOpened by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val generated = code
     AlertDialog(
@@ -108,14 +116,19 @@ internal fun InviteChatDialog(dismiss: () -> Unit, invite: suspend (String) -> S
                     )
                     ChatTaskError(task)
                 } else {
-                    Text("Share this single-use code privately. It expires in six days. Your teammate can enter it from the Projects menu.")
+                    Text("Email a Join Bulletin link to this teammate. It expires in six days and works with their verified sign-in address. The temporary page explains how to create an account.")
                     SelectionContainer { Text(generated) }
                     TextButton(onClick = {
                         context.getSystemService(ClipboardManager::class.java)
                             ?.setPrimaryClip(ClipData.newPlainText("Bulletin invite", generated))
                         copied = true
                     }) { Text(if (copied) "Copied" else "Copy code") }
-                    if (shareFailed) Text("Could not open the share sheet.", color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = {
+                        emailOpened = composeInviteEmail(context, address.text.toString(), generated)
+                        shareFailed = !emailOpened
+                    }) { Text("Send invitation email") }
+                    if (emailOpened) Text("The email draft is ready in your mail app. Send it to deliver the invitation.")
+                    if (shareFailed) Text("Could not open an email or share app. Copy the code instead.", color = MaterialTheme.colorScheme.error)
                 }
             }
         },
@@ -124,18 +137,88 @@ internal fun InviteChatDialog(dismiss: () -> Unit, invite: suspend (String) -> S
                 TextButton(enabled = !task.busy && '@' in address.text, onClick = {
                     task.run("Could not create the invitation. Check the address and your connection.") {
                         code = invite(address.text.toString())
+                        emailOpened = composeInviteEmail(context, address.text.toString(), checkNotNull(code))
+                        shareFailed = !emailOpened
                     }
                 }) { Text("Create invite") }
             } else {
                 TextButton(onClick = {
                     val send = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, "Join my project in Bulletin. Open Projects, choose Join chat, and enter this code: $generated")
+                        putExtra(Intent.EXTRA_TEXT, "Join my project in Bulletin. ${inviteLink(generated)}")
                     }
                     shareFailed = runCatching { context.startActivity(Intent.createChooser(send, null)) }.isFailure
                 }) { Text("Share invite") }
             }
         },
         dismissButton = { TextButton(onClick = dismiss, enabled = !task.busy) { Text(if (generated == null) "Cancel" else "Done") } },
+    )
+}
+
+/**
+ * Lists members and confirms removals requested by the owner.
+ * @param members Current roster.
+ * @param loading Whether the roster is still loading.
+ * @param owner Whether removal is available.
+ * @param task Removal operation state.
+ * @param dismiss Closes the roster.
+ * @param remove Removes the selected member.
+ */
+@Composable
+internal fun ChatMembersDialog(
+    members: List<ChatMember>, loading: Boolean, owner: Boolean, task: ChatTask, dismiss: () -> Unit, remove: (String) -> Unit,
+) {
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val person = members.firstOrNull { it.uid == selected }
+    AlertDialog(
+        onDismissRequest = { if (!task.busy) if (person == null) dismiss() else selected = null },
+        title = { Text(if (person == null) "Project members" else "Remove ${person.name}?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (loading && members.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (person == null) {
+                    LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                        items(members, key = { it.uid }) { member ->
+                            ListItem(
+                                supportingContent = { Text(if (member.owner) "Owner" else "Member") },
+                                trailingContent = if (owner && !member.owner) {
+                                    { TextButton(enabled = !task.busy, onClick = { selected = member.uid }) { Text("Remove") } }
+                                } else null,
+                            ) { Text(member.name) }
+                        }
+                    }
+                } else Text("Their access to this project's group and direct messages ends immediately.")
+                ChatTaskError(task)
+            }
+        },
+        confirmButton = {
+            if (person == null) TextButton(enabled = !task.busy, onClick = dismiss) { Text("Done") }
+            else TextButton(enabled = !task.busy, onClick = { remove(person.uid) }) { Text("Remove member") }
+        },
+        dismissButton = {
+            if (person != null) TextButton(enabled = !task.busy, onClick = { selected = null }) { Text("Cancel") }
+        },
+    )
+}
+
+/**
+ * Confirms leaving a shared project chat.
+ * @param task Leave operation state.
+ * @param dismiss Closes the dialog.
+ * @param leave Removes the signed-in member from the chat.
+ */
+@Composable
+internal fun LeaveChatDialog(task: ChatTask, dismiss: () -> Unit, leave: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = { if (!task.busy) dismiss() },
+        title = { Text("Leave project chat?") },
+        text = {
+            Column {
+                Text("You’ll need a new invitation to rejoin.")
+                ChatTaskError(task)
+            }
+        },
+        confirmButton = { TextButton(enabled = !task.busy, onClick = leave) { Text("Leave") } },
+        dismissButton = { TextButton(enabled = !task.busy, onClick = dismiss) { Text("Cancel") } },
     )
 }

@@ -21,9 +21,9 @@ import com.tldr.workspace.core.design.AppIcon
 import com.tldr.workspace.core.design.EmptyPanel
 import com.tldr.workspace.core.design.MenuAction
 import com.tldr.workspace.core.design.TldrIcon
+import com.tldr.workspace.core.design.WorkspaceSearchField
 import com.tldr.workspace.core.design.accessibleLabel
 import com.tldr.workspace.data.WorkStatus
-import com.tldr.workspace.feature.overview.ui.StatusBreakdown
 import com.tldr.workspace.feature.overview.ui.WorkListHeading
 import com.tldr.workspace.feature.overview.ui.WorkListRow
 import com.tldr.workspace.feature.projects.data.Project
@@ -40,6 +40,7 @@ import com.tldr.workspace.feature.work.data.move
 import com.tldr.workspace.feature.work.data.reportBug
 import com.tldr.workspace.feature.work.data.saveTask
 import com.tldr.workspace.feature.work.data.setStatus
+import com.tldr.workspace.feature.work.data.storyPointTotals
 import com.tldr.workspace.ui.WorkView
 import java.time.LocalDate
 
@@ -61,7 +62,6 @@ internal fun WorkPage(
     val activeSprint = project.sprints.firstOrNull { today in it.chart.start..it.chart.end }
     var sprintId by rememberSaveable(project.id) { mutableStateOf(activeSprint?.id) }
     var reportSprintId by rememberSaveable(project.id) { mutableStateOf(activeSprint?.id ?: project.sprints.lastOrNull()?.id) }
-    var reportByPoints by rememberSaveable(project.id) { mutableStateOf(true) }
     var view by rememberSaveable(project.id, initialView) { mutableStateOf(initialView) }
     var status by rememberSaveable(project.id) { mutableStateOf<WorkStatus?>(null) }
     var panel by rememberSaveable(project.id) { mutableStateOf<String?>(null) }
@@ -136,18 +136,17 @@ internal fun WorkPage(
                     } else {
                         val sprintIssues = project.tasks.filter { it.sprintId == reportSprint.id }
                         item {
-                            BoardMenu(if (reportByPoints) "Story points" else "Issue count", listOf("Story points", "Issue count"), true) {
-                                reportByPoints = it == 0
-                            }
-                            SprintBurndown(if (reportByPoints) reportSprint.pointChart else reportSprint.chart, reportByPoints,
-                                sprintIssues.count { it.status != WorkStatus.Done && it.storyPoints == null })
+                            SprintBurndown(
+                                reportSprint.pointChart,
+                                storyPointTotals(sprintIssues),
+                                sprintTitle = reportSprint.title,
+                                projectTitle = project.title,
+                            )
                         }
-                        item { StatusBreakdown("Work by status", sprintIssues) }
                     }
                 } else {
                     item {
-                        OutlinedTextField(state = search, label = { Text("Search issues") }, modifier = Modifier.fillMaxWidth(),
-                            leadingIcon = { TldrIcon(AppIcon.Search) }, lineLimits = TextFieldLineLimits.SingleLine)
+                        WorkspaceSearchField(search, "Search issues")
                     }
                     if (view == WorkView.Board) {
                         item {

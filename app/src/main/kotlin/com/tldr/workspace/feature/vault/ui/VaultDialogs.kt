@@ -21,6 +21,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.tldr.workspace.app.VaultFailure
 import com.tldr.workspace.app.VaultWrite
 import com.tldr.workspace.core.design.RejectionFeedback
@@ -37,6 +39,7 @@ import com.tldr.workspace.feature.vault.data.SecretEnvironment
  */
 @Composable
 internal fun VaultPassword(field: TextFieldState, label: String, enabled: Boolean, isError: Boolean = false) {
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { field.edit { replace(0, length, "") } }
     DisposableEffect(field) {
         onDispose { field.edit { replace(0, length, "") } }
     }
@@ -97,43 +100,41 @@ internal fun VaultPasswordDialog(
 }
 
 /**
- * Edits a secret in the selected environment and confirms the project password.
+ * Adds or edits a secret using the already unlocked vault.
  * @param secret Existing entry, or null for a new entry.
  * @param environment Destination for the entry.
  * @param busy Whether an operation is running.
  * @param dismiss Closes the dialog.
  * @param failure Last rejection from the vault operation.
- * @param write Submits a password and typed vault mutation.
+ * @param write Submits the typed vault mutation.
  */
 @Composable
 internal fun EditSecretDialog(
     secret: Secret?, environment: SecretEnvironment, busy: Boolean, dismiss: () -> Unit,
-    failure: VaultFailure?, write: (CharArray, VaultWrite) -> Unit,
+    failure: VaultFailure?, write: (VaultWrite) -> Unit,
 ) {
     val label = remember(secret?.id) { TextFieldState(secret?.label.orEmpty()) }
     val value = remember(secret?.id) { TextFieldState(secret?.value.orEmpty()) }
-    val password = remember { TextFieldState() }
     AlertDialog(
         onDismissRequest = dismiss,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = { Text(if (secret == null) "Add secret" else "Edit secret") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(environment.name, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(environment.label, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(
                     state = label, enabled = !busy, modifier = Modifier.fillMaxWidth(),
                     label = { Text("Name") }, placeholder = { Text("EXAMPLE_API_KEY") },
                     lineLimits = TextFieldLineLimits.SingleLine,
                 )
                 VaultPassword(value, "Value", !busy)
-                VaultPassword(password, "Vault password", !busy)
                 if (failure != null) RejectionFeedback(failure.message, failure.attempt)
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy && label.text.isNotBlank() && password.text.isNotEmpty(), onClick = {
+            TextButton(enabled = !busy && label.text.isNotBlank(), onClick = {
                 val draft = SecretDraft(secret?.id, label.text.toString(), value.text.toString(), environment)
-                write(password.takePassword(), VaultWrite.Entry(draft))
+                write(VaultWrite.Entry(draft))
             }) { Text("Save secret") }
         },
         dismissButton = { TextButton(enabled = !busy, onClick = dismiss) { Text("Cancel") } },
@@ -141,42 +142,40 @@ internal fun EditSecretDialog(
 }
 
 /**
- * Imports an encrypted transfer using independent vault and transfer passwords.
+ * Receives one encrypted transfer into the already unlocked vault.
  * @param environment Destination for the entry.
  * @param busy Whether an operation is running.
  * @param dismiss Closes the dialog.
  * @param failure Last rejection from the encrypted import.
- * @param write Submits a password and typed vault mutation.
+ * @param write Submits the encrypted transfer for the open vault.
  */
 @Composable
 internal fun TransferDialog(
     environment: SecretEnvironment, busy: Boolean, dismiss: () -> Unit, failure: VaultFailure?,
-    write: (CharArray, VaultWrite) -> Unit,
+    write: (VaultWrite) -> Unit,
 ) {
     val ciphertext = remember { TextFieldState() }
     val transferPassword = remember { TextFieldState() }
-    val password = remember { TextFieldState() }
-    val valid = ciphertext.text.isNotBlank() && transferPassword.text.isNotEmpty() && password.text.isNotEmpty()
+    val valid = ciphertext.text.isNotBlank() && transferPassword.text.isNotEmpty()
     AlertDialog(
         onDismissRequest = dismiss,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text("Import encrypted secret") },
+        title = { Text("Receive encrypted secret") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("The secret will be added to ${environment.name}.")
+                Text("Receive one secret shared using Bulletin’s Share encrypted action. Paste its encrypted text and enter the transfer password from the sender. It will be added to ${environment.label}.")
                 OutlinedTextField(
                     state = ciphertext, enabled = !busy, modifier = Modifier.fillMaxWidth(),
                     label = { Text("Encrypted text") }, lineLimits = TextFieldLineLimits.MultiLine(2, 4),
                 )
                 VaultPassword(transferPassword, "Transfer password", !busy)
-                VaultPassword(password, "Vault password", !busy)
                 if (failure != null) RejectionFeedback(failure.message, failure.attempt)
             }
         },
         confirmButton = {
             TextButton(enabled = valid && !busy, onClick = {
                 val input = VaultWrite.Transfer(ciphertext.text.toString(), transferPassword.takePassword(), environment)
-                write(password.takePassword(), input)
+                write(input)
             }) { Text("Import secret") }
         },
         dismissButton = { TextButton(enabled = !busy, onClick = dismiss) { Text("Cancel") } },

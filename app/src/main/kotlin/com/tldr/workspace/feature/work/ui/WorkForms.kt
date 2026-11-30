@@ -20,6 +20,7 @@ import com.tldr.workspace.core.design.RejectionFeedback
 import com.tldr.workspace.core.design.TldrIcon
 import com.tldr.workspace.feature.work.data.Sprint
 import com.tldr.workspace.feature.work.data.WorkItem
+import com.tldr.workspace.feature.work.data.WorkType
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -89,7 +90,10 @@ internal fun BoardMenu(
  * @param submit Receives the title, description, and optional initial story points.
  */
 @Composable
-internal fun TaskDialog(existing: WorkItem?, saving: Boolean, close: () -> Unit, submit: (String, String, Int?) -> Unit) {
+internal fun TaskDialog(
+    existing: WorkItem?, saving: Boolean, close: () -> Unit, type: WorkType = WorkType.Task,
+    submit: (String, String, Int?) -> Unit,
+) {
     val title = rememberTextFieldState(existing?.title.orEmpty())
     val details = rememberTextFieldState(existing?.description.orEmpty())
     val estimate = rememberTextFieldState()
@@ -98,7 +102,7 @@ internal fun TaskDialog(existing: WorkItem?, saving: Boolean, close: () -> Unit,
     val missingTitle = rejected > 0 && title.text.isBlank()
     AlertDialog(
         onDismissRequest = { if (!saving) close() },
-        title = { Text(if (existing == null) "New task" else "Edit ${existing.type.name.lowercase()}") },
+        title = { Text(if (existing == null) "New ${type.name.lowercase()}" else "Edit ${existing.type.name.lowercase()}") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 BoardField("Title", title, saving, singleLine = true, isError = missingTitle)
@@ -112,7 +116,7 @@ internal fun TaskDialog(existing: WorkItem?, saving: Boolean, close: () -> Unit,
                 if (title.text.isBlank()) rejected++
                 else submit(title.text.trim().toString(), details.text.toString(), points)
             }) {
-                Text(if (existing == null) "Create task" else "Save changes")
+                Text(if (existing == null) "Create ${type.name.lowercase()}" else "Save changes")
             }
         },
         dismissButton = { TextButton(onClick = close, enabled = !saving) { Text("Cancel") } },

@@ -10,9 +10,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
@@ -24,21 +28,26 @@ import com.tldr.workspace.core.design.ItemActionsSheet
 import com.tldr.workspace.core.design.MissingPage
 import com.tldr.workspace.core.design.WorkspaceBar
 import com.tldr.workspace.core.design.WorkspaceFeedbackHost
-import com.tldr.workspace.core.design.workspaceTransition
+import com.tldr.workspace.core.design.workspacePopTransition
+import com.tldr.workspace.core.design.workspacePushTransition
 import com.tldr.workspace.core.preferences.ThemeMode
 import com.tldr.workspace.core.workspace.Workspace
 import com.tldr.workspace.feature.account.data.AuthAccount
 import com.tldr.workspace.feature.account.ui.AccountPage
 import com.tldr.workspace.feature.account.ui.AuthModel
+import com.tldr.workspace.feature.account.ui.VaultSecurityDialog
 import com.tldr.workspace.feature.account.data.writerName
 import com.tldr.workspace.feature.chat.data.ChatIdentity
 import com.tldr.workspace.feature.chat.data.ChatLink
 import com.tldr.workspace.feature.chat.data.ChatRepository
 import com.tldr.workspace.feature.chat.data.projectChatId
 import com.tldr.workspace.feature.chat.ui.ChatSpacePage
+import com.tldr.workspace.feature.chat.ui.ChatInboxPage
+import com.tldr.workspace.feature.chat.ui.ChatInboxModel
 import com.tldr.workspace.feature.chat.ui.ChatThreadPage
 import com.tldr.workspace.feature.chat.ui.JoinChatDialog
 import com.tldr.workspace.feature.chat.ui.InviteChatDialog
+import com.tldr.workspace.feature.chat.ui.IncomingInvite
 import com.tldr.workspace.feature.chat.ui.rememberChatTask
 import com.tldr.workspace.feature.drafts.ui.ConversationPage
 import com.tldr.workspace.feature.drafts.ui.DraftsPage
@@ -111,11 +120,15 @@ internal fun WorkspaceApp(
     model: WorkspaceModel, incoming: IncomingNote?, consume: () -> Unit,
     share: (String) -> Unit, protectWindow: (Boolean) -> Unit, theme: ThemeMode,
     auth: AuthModel, account: AuthAccount, username: String, chat: ChatRepository, signOut: () -> Unit,
+    inviteCode: String?, consumeInvite: () -> Unit,
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     val noteAuthor by model.noteAuthor.collectAsStateWithLifecycle(initialValue = "")
-    val writer = account.writerName(noteAuthor)
+    val writer = account.writerName(noteAuthor, username)
     val chatIdentity = ChatIdentity(account.uid, writer)
+    LaunchedEffect(state.loading, chatIdentity) {
+        if (!state.loading) chat.syncMemberNames(chatIdentity)
+    }
     val session by auth.state.collectAsStateWithLifecycle()
     val navigation = rememberWorkspaceNavigation()
     val route = navigation.route
@@ -129,6 +142,7 @@ internal fun WorkspaceApp(
     var deletingProjectId by rememberSaveable { mutableStateOf<String?>(null) }
     var projectMenuId by rememberSaveable { mutableStateOf<String?>(null) }
     var invitingProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var accountSecurity by remember { mutableStateOf(false) }
     var sharedProjectMenu by remember { mutableStateOf<ChatLink?>(null) }
     var requestingProjectDeletion by remember { mutableStateOf<ChatLink?>(null) }
     val scope = rememberCoroutineScope()
@@ -160,7 +174,7 @@ internal fun WorkspaceApp(
         else model.dismissUndo(undo.key)
     }
     val actions = AppActions(
-        open = { navigation.open(it, HubTab.Projects) },
+        open = { navigation.open(it) },
         back = {
             if (!state.saving) {
                 if (secure) model.lockVault()
@@ -204,44 +218,46 @@ internal fun WorkspaceApp(
     }
     WorkspaceNavigationShell(
         navigation.tab, !state.loading && !state.saving && !session.busy,
-        showNavigation = route !is NoteRoute && route !is EditorRoute, select = selectWorkspaceTab,
+        showNavigation = route !is NoteRoute && route !is EditorRoute && route !is ChatThreadRoute, select = selectWorkspaceTab,
     ) {
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { WorkspaceFeedbackHost(snackbar) },
             topBar = {
-                Column {
-                    WorkspaceBar(
-                        title = when {
-                            route == AccountRoute -> "Account & settings"
-                            selected != null -> selected.title
-                            navigation.tab in listOf(HubTab.Home, HubTab.Projects) -> stringResource(R.string.app_name)
-                            else -> navigation.tab.label
-                        },
-                        projectSelected = selected != null,
-                        canGoBack = route !is HubRoute,
-                        back = {
-                            if (backDispatcher != null && (!state.loadFailed || route == AccountRoute)) {
-                                backDispatcher.onBackPressed()
-                            } else actions.back()
-                        },
-                        switch = {
-                            if (!state.saving) {
+                if (route !is ChatThreadRoute) {
+                    Column {
+                        WorkspaceBar(
+                            title = when {
+                                route == AccountRoute -> "Account & settings"
+                                selected != null -> selected.title
+                                navigation.tab in listOf(HubTab.Home, HubTab.Projects) -> stringResource(R.string.app_name)
+                                else -> navigation.tab.label
+                            },
+                            projectSelected = selected != null,
+                            canGoBack = route !is HubRoute,
+                            back = {
+                                if (backDispatcher != null && (!state.loadFailed || route == AccountRoute)) {
+                                    backDispatcher.onBackPressed()
+                                } else actions.back()
+                            },
+                            switch = {
+                                if (!state.saving) {
+                                    if (secure) model.lockVault()
+                                    showSwitcher = true
+                                }
+                            },
+                            account = if ((route is HubRoute || route is SectionRoute) && !state.saving) ({
                                 if (secure) model.lockVault()
-                                showSwitcher = true
-                            }
-                        },
-                        account = if ((route is HubRoute || route is SectionRoute) && !state.saving) ({
-                            if (secure) model.lockVault()
-                            auth.clearAccountNotice()
-                            navigation.open(AccountRoute)
-                        }) else null,
-                    )
-                    if (route is SectionRoute && selected != null) {
-                        ProjectSectionTabs(route.tab, !state.saving) { tab ->
-                            if (tab != route.tab) {
-                                if (secure) model.lockVault()
-                                navigation.selectProjectSection(SectionRoute(route.project, tab))
+                                auth.clearAccountNotice()
+                                navigation.open(AccountRoute)
+                            }) else null,
+                        )
+                        if (route is SectionRoute && selected != null && route.tab != ProjectTab.Drafts) {
+                            ProjectSectionTabs(route.tab, !state.saving) { tab ->
+                                if (tab != route.tab) {
+                                    if (secure) model.lockVault()
+                                    navigation.selectProjectSection(SectionRoute(route.project, tab))
+                                }
                             }
                         }
                     }
@@ -260,142 +276,215 @@ internal fun WorkspaceApp(
                     state.loadFailed && route != AccountRoute ->
                         EmptyPanel("Workspace unavailable", "Your workspace file could not be opened.", "Retry", model::reload)
                     else -> NavDisplay(
+                        modifier = Modifier.fillMaxSize().clipToBounds(),
                         onBack = actions.back,
-                        transitionSpec = { workspaceTransition(1) },
-                        popTransitionSpec = { workspaceTransition(-1) },
+                        transitionSpec = { workspacePushTransition() },
+                        popTransitionSpec = { workspacePopTransition() },
                         predictivePopTransitionSpec = { edge ->
-                            workspaceTransition(if (edge == BackEventCompat.EDGE_RIGHT) 1 else -1)
+                            workspacePopTransition(
+                                direction = if (edge == BackEventCompat.EDGE_RIGHT) -1 else 1,
+                                predictive = true,
+                            )
                         },
                         entries = navigation.entries(entryProvider {
                             entry<AccountRoute> {
-                                AccountPage(
-                                    account = account,
-                                    username = username,
-                                    displayName = noteAuthor,
-                                    theme = theme,
-                                    authState = session,
-                                    sync = state.sync,
-                                    canEditName = !state.loading && !state.loadFailed,
-                                    canSignOut = !state.saving && !state.importing,
-                                    saveName = model::setNoteAuthor,
-                                    setTheme = auth::setTheme,
-                                    resetPassword = auth::sendAccountPasswordReset,
-                                    syncNow = model::syncNow,
-                                    signOut = signOut,
-                                )
-                            }
-                            entry<HubRoute> { key ->
-                                if (key.tab == HubTab.Projects) {
-                                    var joiningChat by rememberSaveable { mutableStateOf(false) }
-                                    var chatLinksRetry by remember { mutableIntStateOf(0) }
-                                    val links by remember(account.uid, chatLinksRetry) { chat.links(account.uid) }
-                                        .collectAsStateWithLifecycle(null)
-                                    ProjectsPage(
-                                        state.projects, state.saving, chooseProject,
-                                        openDemo = { model.saveRecord({ openDemo() }, chooseProject) },
-                                        sharedChats = links?.getOrNull().orEmpty().filterNot { it.owner },
-                                        chatLinksFailed = links?.isFailure == true,
-                                        retryChats = { chatLinksRetry++ },
-                                        joinChat = { joiningChat = true },
-                                        openChat = { id -> actions.open(ChatSpaceRoute(id)) },
-                                        projectActions = projectMenu,
-                                        sharedActions = { sharedProjectMenu = it },
-                                    ) { name ->
-                                        model.saveRecord({ createProject(name) }, chooseProject)
-                                    }
-                                    if (joiningChat) JoinChatDialog({ joiningChat = false }) { code ->
-                                        val id = chat.join(chatIdentity, code)
-                                        joiningChat = false
-                                        actions.open(ChatSpaceRoute(id))
-                                    }
-                                } else {
-                                    WorkspaceHub(key.tab, state.projects, account.uid, noteAuthor, recentProjects, openProject,
-                                        openIssue = { project, issue -> navigation.open(IssueRoute(project, issue, key.tab), key.tab) },
-                                        projectActions = projectMenu,
-                                        showProjects = returnToProjects, showAllWork = { selectWorkspaceTab(HubTab.Work) },
+                                NavScreenSurface {
+                                    AccountPage(
+                                        account = account,
+                                        username = username,
+                                        displayName = noteAuthor,
+                                        theme = theme,
+                                        authState = session,
+                                        sync = state.sync,
+                                        canEditName = !state.loading && !state.loadFailed,
+                                        canSignOut = !state.saving && !state.importing,
+                                        saveName = model::setNoteAuthor,
+                                        setTheme = auth::setTheme,
+                                        resetPassword = auth::sendAccountPasswordReset,
+                                        syncNow = model::syncNow,
+                                        signOut = signOut,
+                                        setupTwoFactor = { accountSecurity = true },
                                     )
                                 }
                             }
-                            entry<SectionRoute> { key ->
-                                val project = state.projects.firstOrNull { it.id == key.project }
-                                if (project == null) MissingPage(returnToProjects)
-                                else when (key.tab) {
-                                    ProjectTab.Notes -> NotesPage(project, actions, model, state.importing || state.saving)
-                                    ProjectTab.Work -> WorkPage(project, model, state.saving, noteAuthor, key.workView) { issue ->
-                                        actions.open(IssueRoute(project.id, issue))
-                                    }
-                                    ProjectTab.Drafts -> {
-                                        val space = projectChatId(account.uid, project.id)
-                                        ChatSpacePage(
-                                            repository = chat, identity = chatIdentity, spaceId = space, project = project,
-                                            openThread = { id, title -> actions.open(ChatThreadRoute(space, id, title)) },
-                                            openJoined = { id -> actions.open(ChatSpaceRoute(id)) },
-                                            showDrafts = { actions.open(SavedDraftsRoute(project.id)) },
-                                            openWork = { actions.open(SharedWorkRoute(space, project.id)) },
-                                            back = actions.back,
+                            entry<HubRoute> { key ->
+                                NavScreenSurface {
+                                    if (key.tab == HubTab.Projects) {
+                                        var joiningChat by rememberSaveable { mutableStateOf(false) }
+                                        var chatLinksRetry by remember { mutableIntStateOf(0) }
+                                        val links by remember(account.uid, chatLinksRetry) { chat.links(account.uid) }
+                                            .collectAsStateWithLifecycle(null)
+                                        ProjectsPage(
+                                            state.projects, state.saving, chooseProject,
+                                            openDemo = { model.saveRecord({ openDemo() }, chooseProject) },
+                                            sharedChats = links?.getOrNull().orEmpty().filterNot { it.owner },
+                                            chatLinksFailed = links?.isFailure == true,
+                                            retryChats = { chatLinksRetry++ },
+                                            joinChat = { joiningChat = true },
+                                            openChat = { id -> actions.open(ChatSpaceRoute(id)) },
+                                            projectActions = projectMenu,
+                                            sharedActions = { sharedProjectMenu = it },
+                                        ) { name ->
+                                            model.saveRecord({ createProject(name) }, chooseProject)
+                                        }
+                                        if (joiningChat) JoinChatDialog({ joiningChat = false }) { code ->
+                                            val id = chat.join(chatIdentity, code)
+                                            joiningChat = false
+                                            actions.open(ChatSpaceRoute(id))
+                                        }
+                                    } else if (key.tab == HubTab.Chats) {
+                                        val inbox: ChatInboxModel = viewModel(key = "chat-inbox:${account.uid}",
+                                            factory = remember(chat, account.uid) {
+                                                viewModelFactory { initializer { ChatInboxModel(chat, account.uid) } }
+                                            })
+                                        val conversations by inbox.links.collectAsStateWithLifecycle()
+                                        val directory by inbox.directory.collectAsStateWithLifecycle()
+                                        val chatStates by inbox.chatStates.collectAsStateWithLifecycle()
+                                        val existingSpaces = remember(conversations) {
+                                            conversations?.getOrNull().orEmpty().map(ChatLink::id).toSet()
+                                        }
+                                        val unenabledProjects = remember(conversations, state.projects, account.uid) {
+                                            if (conversations?.isSuccess == true) {
+                                                state.projects.filter { projectChatId(account.uid, it.id) !in existingSpaces }
+                                            } else emptyList()
+                                        }
+                                        ChatInboxPage(
+                                            uid = account.uid,
+                                            links = conversations,
+                                            directory = directory,
+                                            chatStates = chatStates?.getOrNull().orEmpty(),
+                                            unenabledProjects = unenabledProjects,
+                                            retry = inbox::retry,
+                                            observeDirects = inbox::observeDirects,
+                                            join = { inbox.join(chatIdentity, it) },
+                                            startProjectChat = { project ->
+                                                val space = inbox.enableProjectChat(chatIdentity, project.id, project.title)
+                                                actions.open(ChatThreadRoute(space, null, project.title))
+                                            },
+                                            setArchived = inbox::setArchived,
+                                            deleteForMe = inbox::deleteForMe,
+                                            openGroup = { id, title -> actions.open(ChatThreadRoute(id, null, title)) },
+                                            openDirect = { contact ->
+                                                val id = inbox.openDirect(chatIdentity, contact)
+                                                actions.open(ChatThreadRoute(contact.space, id, contact.name))
+                                            },
+                                        )
+                                    } else {
+                                        WorkspaceHub(key.tab, state.projects, account.uid, writer, recentProjects, openProject,
+                                            openIssue = { project, issue -> navigation.open(IssueRoute(project, issue, key.tab), key.tab) },
+                                            projectActions = projectMenu,
+                                            showProjects = returnToProjects, showAllWork = { selectWorkspaceTab(HubTab.Work) },
                                         )
                                     }
-                                    ProjectTab.Vault -> key(state.vaultGeneration) {
-                                        VaultPage(project, account.uid, state.vaultGeneration, state.vault, model, actions, state.saving,
-                                            state.vaultFailure?.takeIf { it.projectId == project.id })
+                                }
+                            }
+                            entry<SectionRoute> { key ->
+                                NavScreenSurface {
+                                    val project = state.projects.firstOrNull { it.id == key.project }
+                                    if (project == null) MissingPage(returnToProjects)
+                                    else when (key.tab) {
+                                        ProjectTab.Notes -> NotesPage(project, actions, model, state.importing || state.saving)
+                                        ProjectTab.Work -> WorkPage(project, model, state.saving, writer, key.workView) { issue ->
+                                            actions.open(IssueRoute(project.id, issue))
+                                        }
+                                        ProjectTab.Drafts -> {
+                                            val space = projectChatId(account.uid, project.id)
+                                            ChatSpacePage(
+                                                repository = chat, identity = chatIdentity, spaceId = space, project = project,
+                                                openThread = { id, title -> actions.open(ChatThreadRoute(space, id, title)) },
+                                                openJoined = { id -> actions.open(ChatSpaceRoute(id)) },
+                                                showDrafts = { actions.open(SavedDraftsRoute(project.id)) },
+                                                openWork = { actions.open(SharedWorkRoute(space, project.id)) },
+                                                back = actions.back,
+                                            )
+                                        }
+                                        ProjectTab.Vault -> {
+                                            VaultPage(project, account.uid, state.vaultGeneration, state.vault, model, actions, state.saving,
+                                                state.vaultFailure?.takeIf { it.projectId == project.id }, account, auth)
+                                        }
                                     }
                                 }
                             }
                             entry<NoteRoute> { key ->
-                                val project = state.projects.firstOrNull { it.id == key.project }
-                                val note = project?.notes?.firstOrNull { it.id == key.id }
-                                if (note == null) MissingPage(actions.back)
-                                else NotePage(key.project, note, model, actions, state.saving)
+                                NavScreenSurface {
+                                    val project = state.projects.firstOrNull { it.id == key.project }
+                                    val note = project?.notes?.firstOrNull { it.id == key.id }
+                                    if (note == null) MissingPage(actions.back)
+                                    else NotePage(key.project, note, model, actions, state.saving, writer)
+                                }
                             }
                             entry<IssueRoute> { key ->
-                                val project = state.projects.firstOrNull { it.id == key.project }
-                                val issue = project?.tasks?.firstOrNull { it.id == key.id }
-                                if (project == null || issue == null) MissingPage(actions.back)
-                                else IssuePage(project, issue, model, state.saving, noteAuthor, chatIdentity, chat) {
-                                    if (navigation.route == key) navigation.back()
+                                NavScreenSurface {
+                                    val project = state.projects.firstOrNull { it.id == key.project }
+                                    val issue = project?.tasks?.firstOrNull { it.id == key.id }
+                                    if (project == null || issue == null) MissingPage(actions.back)
+                                    else IssuePage(project, issue, model, state.saving, writer, chatIdentity, chat) {
+                                        if (navigation.route == key) navigation.back()
+                                    }
                                 }
                             }
                             entry<EditorRoute> { key ->
-                                val project = state.projects.firstOrNull { it.id == key.project }
-                                val note = project?.notes?.firstOrNull { it.id == key.id }
-                                if (project == null || (key.id != null && note == null)) MissingPage(actions.back)
-                                else EditorPage(key.project, note, model, actions, state.saving, account.uid, key.folderPath, writer)
+                                NavScreenSurface {
+                                    val project = state.projects.firstOrNull { it.id == key.project }
+                                    val note = project?.notes?.firstOrNull { it.id == key.id }
+                                    if (project == null || (key.id != null && note == null)) MissingPage(actions.back)
+                                    else EditorPage(key.project, note, model, actions, state.saving, account.uid, key.folderPath, writer)
+                                }
                             }
                             entry<ConversationRoute> { key ->
-                                val channel = state.projects.firstOrNull { it.id == key.project }?.conversations?.firstOrNull { it.id == key.id }
-                                if (channel == null) MissingPage(actions.back)
-                                else ConversationPage(key.project, channel, model, state.saving)
+                                NavScreenSurface {
+                                    val channel = state.projects.firstOrNull { it.id == key.project }?.conversations?.firstOrNull { it.id == key.id }
+                                    if (channel == null) MissingPage(actions.back)
+                                    else ConversationPage(key.project, channel, model, state.saving)
+                                }
                             }
                             entry<SavedDraftsRoute> { key ->
-                                val project = state.projects.firstOrNull { it.id == key.project }
-                                if (project == null) MissingPage(actions.back)
-                                else DraftsPage(project, model, actions, state.saving)
+                                NavScreenSurface {
+                                    val project = state.projects.firstOrNull { it.id == key.project }
+                                    if (project == null) MissingPage(actions.back)
+                                    else DraftsPage(project, model, actions, state.saving)
+                                }
                             }
                             entry<ChatSpaceRoute> { key ->
-                                ChatSpacePage(
-                                    repository = chat, identity = chatIdentity, spaceId = key.id, project = null,
-                                    openThread = { id, title -> actions.open(ChatThreadRoute(key.id, id, title)) },
-                                    openJoined = { id -> actions.open(ChatSpaceRoute(id)) },
-                                    showDrafts = null, openWork = { actions.open(SharedWorkRoute(key.id)) }, back = actions.back,
-                                )
+                                NavScreenSurface {
+                                    ChatSpacePage(
+                                        repository = chat, identity = chatIdentity, spaceId = key.id, project = null,
+                                        openThread = { id, title -> actions.open(ChatThreadRoute(key.id, id, title)) },
+                                        openJoined = { id -> actions.open(ChatSpaceRoute(id)) },
+                                        showDrafts = null, openWork = { actions.open(SharedWorkRoute(key.id)) }, back = actions.back,
+                                    )
+                                }
                             }
                             entry<SharedWorkRoute> { key ->
-                                SharedWorkPage(chat, chatIdentity, key.space,
-                                    deleteProject = key.ownerProject?.let { id -> { deletingProjectId = id } })
+                                NavScreenSurface {
+                                    SharedWorkPage(chat, chatIdentity, key.space,
+                                        deleteProject = key.ownerProject?.let { id -> { deletingProjectId = id } })
+                                }
                             }
                             entry<ChatThreadRoute> { key ->
-                                ChatThreadPage(chat, chatIdentity, key.space, key.direct, key.title)
+                                NavScreenSurface {
+                                    val ownerProject = state.projects.firstOrNull { projectChatId(account.uid, it.id) == key.space }
+                                    ChatThreadPage(
+                                        repository = chat, identity = chatIdentity, spaceId = key.space, directId = key.direct,
+                                        title = key.title,
+                                        openWork = { actions.open(SharedWorkRoute(key.space, ownerProject?.id)) },
+                                        showDrafts = ownerProject?.let { project -> { actions.open(SavedDraftsRoute(project.id)) } },
+                                        back = actions.back,
+                                    )
+                                }
                             }
                             entry<BugRoute> { key ->
-                                val project = state.projects.firstOrNull { it.id == key.project }
-                                if (project == null) MissingPage(actions.back)
-                                else {
-                                    WorkPage(project, model, state.saving, noteAuthor, WorkView.Board) { issue ->
-                                        actions.open(IssueRoute(project.id, issue))
-                                    }
-                                    BugReportDialog(BugReportDraft(), state.saving, actions.back) { bug ->
-                                        model.saveRecord({ reportBug(key.project, null, bug.title, bug.description(), null, noteAuthor) }) { issue ->
-                                            navigation.replaceDetail(key, IssueRoute(key.project, issue))
+                                NavScreenSurface {
+                                    val project = state.projects.firstOrNull { it.id == key.project }
+                                    if (project == null) MissingPage(actions.back)
+                                    else {
+                                        WorkPage(project, model, state.saving, writer, WorkView.Board) { issue ->
+                                            actions.open(IssueRoute(project.id, issue))
+                                        }
+                                        BugReportDialog(BugReportDraft(), state.saving, actions.back) { bug ->
+                                            model.saveRecord({ reportBug(key.project, null, bug.title, bug.description(), null, writer) }) { issue ->
+                                                navigation.replaceDetail(key, IssueRoute(key.project, issue))
+                                            }
                                         }
                                     }
                                 }
@@ -463,6 +552,11 @@ internal fun WorkspaceApp(
             }
         }
     }
+    inviteCode?.let { code ->
+        IncomingInvite(code, chatIdentity, chat, consumeInvite) { id -> actions.open(ChatSpaceRoute(id)) }
+    }
+    if (accountSecurity) VaultSecurityDialog(account, auth, "Enable authenticator codes for this account and vault access.",
+        { accountSecurity = false }, { accountSecurity = false })
 
     state.report?.let { report ->
         AlertDialog(
@@ -500,6 +594,23 @@ internal fun WorkspaceApp(
             }
             if (projectId != null) send(projectId)
             else model.saveRecord({ createProject(newName.orEmpty()) }, send)
+        }
+    }
+}
+
+/**
+ * Gives each navigation entry an opaque surface and subtle sliding edge elevation so stacked
+ * screens never bleed through during push, pop, or predictive-back transitions.
+ */
+@Composable
+private fun NavScreenSurface(content: @Composable () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        shadowElevation = 6.dp,
+    ) {
+        Box(Modifier.fillMaxSize().clipToBounds()) {
+            content()
         }
     }
 }

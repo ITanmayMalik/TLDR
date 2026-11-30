@@ -22,10 +22,13 @@ internal class IssueDetailsTest {
         assertEquals(IssueDetails(), issue.readIssueDetails())
         assertFalse(issue.writeIssueDetails(IssueDetails()))
         val due = LocalDate.of(2026, 12, 2)
-        assertTrue(issue.writeIssueDetails(IssueDetails(" Lee ", IssuePriority.High, due, listOf("Android", "android", "  "))))
+        val completed = LocalDate.of(2026, 11, 29)
+        assertTrue(issue.writeIssueDetails(IssueDetails(" Lee ", IssuePriority.High, due, listOf("Android", "android", "  "), completedOn = completed)))
         val stored = JSONObject(issue.toString()).readIssueDetails()
-        assertEquals(IssueDetails("Lee", IssuePriority.High, due, listOf("Android")), stored)
+        assertEquals(IssueDetails("Lee", IssuePriority.High, due, listOf("Android"), completedOn = completed), stored)
         assertFalse(issue.writeIssueDetails(stored))
+        assertTrue(issue.writeIssueDetails(stored.copy(completedOn = null)))
+        assertNull(JSONObject(issue.toString()).readIssueDetails().completedOn)
     }
 
     /** Keeps assignment identity stable across name changes and preserves matching for legacy issue records. */
@@ -76,5 +79,54 @@ internal class IssueDetailsTest {
         assertEquals(WorkStatus.NotStarted, events[0].status)
         assertEquals(WorkStatus.InProgress, events[1].status)
         assertNull(events[2].status)
+    }
+
+    /** Defaults completion dates when marked Done, keeps pre-selected dates, clears on reopen, and shifts burndown. */
+    @Test
+    fun completedOnDefaultsPreservesClearsAndShiftsBurndown() {
+        val start = LocalDate.of(2026, 11, 20)
+        val end = start.plusDays(6)
+        val today = start.plusDays(4)
+        val project = item("Project")
+        val sprint = project.addSprint("Sprint", start, end)
+        val first = project.writeTask(null, "Task", null, "First", "", points = 5)
+        val second = project.writeTask(null, "Task", null, "Second", "", points = 3)
+        project.moveTask(first, sprint, start.minusDays(1))
+        project.moveTask(second, sprint, start.minusDays(1))
+
+        // Auto-defaults completedOn to the completion date and clears if reopened.
+        project.updateStatus(first, "Done", start.plusDays(3))
+        assertEquals(start.plusDays(3), first.readIssueDetails().completedOn)
+        project.updateStatus(first, "In review", today)
+        assertNull(first.readIssueDetails().completedOn)
+
+        // Preserves a pre-selected completion date when subsequently marked Done on a fresh sprint.
+        val secondProject = item("Second Project")
+        val secondSprint = secondProject.addSprint("Sprint", start, end)
+        val taskA = secondProject.writeTask(null, "Task", null, "First", "", points = 5)
+        val taskB = secondProject.writeTask(null, "Task", null, "Second", "", points = 3)
+        secondProject.moveTask(taskA, secondSprint, start.minusDays(1))
+        secondProject.moveTask(taskB, secondSprint, start.minusDays(1))
+
+        val preselected = start.plusDays(1)
+        assertTrue(secondProject.updateCompletedOn(taskA, preselected, today))
+        secondProject.updateStatus(taskA, "Done", today)
+        assertEquals(preselected, taskA.readIssueDetails().completedOn)
+
+        val chartBeforeEdit = secondSprint.burndown(today, liveRemaining = 3, byPoints = true)
+        assertEquals(listOf(8, 3, 3), chartBeforeEdit.points.map(BurndownPoint::remaining))
+
+        // Changing completion date later and back adjusts burndown history cleanly without spikes.
+        val shifted = start.plusDays(2)
+        assertTrue(secondProject.updateCompletedOn(taskA, shifted, today))
+        assertEquals(shifted, taskA.readIssueDetails().completedOn)
+        assertEquals(
+            listOf(8, 8, 3, 3),
+            secondSprint.burndown(today, liveRemaining = 3, byPoints = true).points.map(BurndownPoint::remaining),
+        )
+        assertTrue(secondProject.updateCompletedOn(taskA, preselected, today))
+        val restored = secondSprint.burndown(today, liveRemaining = 3, byPoints = true).points
+        assertEquals(3, restored.first { it.day == preselected }.remaining)
+        assertEquals(3, restored.last().remaining)
     }
 }

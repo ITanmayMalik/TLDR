@@ -10,6 +10,9 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.EmailAuthProvider
+import com.google.firebase.auth.ActionCodeSettings
+import com.google.firebase.auth.ActionCodeResult
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthMultiFactorException
 import com.google.firebase.auth.FirebaseUser
@@ -43,7 +46,6 @@ internal enum class WorkspaceAccess { Ready, VerifyEmail, EnrollAuthenticator, U
  */
 internal fun AuthAccount.workspaceAccess(): WorkspaceAccess = when {
     passwordAccount && !verified -> WorkspaceAccess.VerifyEmail
-    passwordAccount && !hasAuthenticator -> WorkspaceAccess.EnrollAuthenticator
     passwordAccount || googleAccount -> WorkspaceAccess.Ready
     else -> WorkspaceAccess.Unsupported
 }
@@ -54,6 +56,7 @@ internal sealed interface SignInResult {
 }
 
 internal data class FactorChoice(val id: String, val label: String)
+internal data class VerifiedEmail(val account: AuthAccount?)
 
 /** Holds Firebase's short-lived MFA challenge in memory. */
 internal class AuthenticatorChallenge(private val resolver: MultiFactorResolver) {
@@ -163,7 +166,48 @@ internal class AuthRepository @Inject constructor(@ApplicationContext private va
 
     /** Requests an email verification link for the current user. */
     suspend fun sendVerification() {
-        requireUser().sendEmailVerification().await()
+        val settings = ActionCodeSettings.newBuilder()
+            .setUrl("https://$EMAIL_LINK_HOST/auth/verified")
+            .setHandleCodeInApp(true)
+            .setAndroidPackageName(context.packageName, false, null)
+            .build()
+        requireUser().sendEmailVerification(settings).await()
+    }
+
+    /**
+     * Reads a verification code belonging to this Firebase project.
+     * @param link HTTPS link delivered by Android.
+     * @return Code for verification or null for an unrelated link.
+     */
+    fun verificationCode(link: String): String? =
+        auth?.app?.options?.apiKey?.let { emailVerificationCode(link, it) }
+
+    /**
+     * Applies the email proof and refreshes a matching signed-in account.
+     * @param code Firebase email-verification code.
+     * @return A refreshed account when it matches the verified email. Other accounts remain signed in as themselves.
+     */
+    suspend fun verifyEmailCode(code: String): VerifiedEmail {
+        val firebase = requireAuth()
+        val action = try { firebase.checkActionCode(code).await() }
+        catch (error: FirebaseAuthException) {
+            if (error.errorCode !in setOf("ERROR_INVALID_ACTION_CODE", "ERROR_EXPIRED_ACTION_CODE")) throw error
+            val current = firebase.currentUser ?: throw error
+            current.reload().await()
+            if (!current.isEmailVerified || firebase.currentUser?.uid != current.uid) throw error
+            current.getIdToken(true).await()
+            return VerifiedEmail(current.account())
+        }
+        require(action.operation == ActionCodeResult.VERIFY_EMAIL)
+        val address = action.info?.email
+        firebase.applyActionCode(code).await()
+        val user = firebase.currentUser
+        if (user == null || address == null || !address.equals(user.email, ignoreCase = true)) return VerifiedEmail(null)
+        user.reload().await()
+        if (firebase.currentUser?.uid != user.uid) return VerifiedEmail(null)
+        user.getIdToken(true).await()
+        check(user.isEmailVerified)
+        return VerifiedEmail(user.account())
     }
 
     /**
@@ -202,6 +246,71 @@ internal class AuthRepository @Inject constructor(@ApplicationContext private va
         return AuthenticatorEnrollment(user, TotpMultiFactorGenerator.generateSecret(session).await(),
             context.getString(R.string.app_name))
     }
+
+    /**
+     * Reauthenticates the current identity and lets Firebase challenge its enrolled authenticator.
+     * @param password Current account password.
+     * @return Reauthenticated identity or a pending second-factor challenge.
+     */
+    suspend fun reauthenticatePassword(password: String): SignInResult {
+        val user = requireUser()
+        val email = checkNotNull(user.email)
+        return signIn { user.reauthenticate(EmailAuthProvider.getCredential(email, password)).await(); user }
+    }
+
+    /**
+     * Reauthenticates the current Google identity without replacing it with a different account.
+     * @param activity Visible activity for the credential picker.
+     * @return Reauthenticated identity or a pending second-factor challenge.
+     */
+    suspend fun reauthenticateGoogle(activity: Context): SignInResult {
+        val user = requireUser()
+        val request = GetCredentialRequest.Builder().addCredentialOption(GetSignInWithGoogleOption.Builder(googleClient).build()).build()
+        val result = CredentialManager.create(activity).getCredential(activity, request).credential as CustomCredential
+        val token = GoogleIdTokenCredential.createFrom(result.data).idToken
+        return signIn { user.reauthenticate(GoogleAuthProvider.getCredential(token, null)).await(); user }
+    }
+
+    /**
+     * Checks device approval against the user's current authenticator enrollments.
+     * @return Whether this installation was approved by a successful second-factor check.
+     */
+    suspend fun vaultDeviceApproved(): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val user = requireUser()
+        user.reload().await()
+        val stamp = factorStamp(user)
+        stamp.isNotEmpty() && trustFile(user.uid).takeIf { it.isFile }?.readText() == stamp
+    }
+
+    /** Records this installation after a successful enrollment or authenticator challenge. */
+    suspend fun approveVaultDevice() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val user = requireUser()
+        val stamp = factorStamp(user)
+        check(stamp.isNotEmpty())
+        val file = android.util.AtomicFile(trustFile(user.uid))
+        val output = file.startWrite()
+        try { output.write(stamp.toByteArray()); file.finishWrite(output) }
+        catch (error: Exception) { file.failWrite(output); throw error }
+    }
+
+    /**
+     * Names a device-only approval file that Android will exclude from backups.
+     * @param uid Account owning this approval.
+     * @return Installation-scoped approval path.
+     */
+    private fun trustFile(uid: String): java.io.File {
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(uid.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        return java.io.File(context.noBackupFilesDir, "vault-mfa-$hash")
+    }
+
+    /**
+     * Binds device approval to the current set of authenticators.
+     * @param user Current Firebase identity.
+     * @return Stable enrollment stamp or empty when no authenticator is enrolled.
+     */
+    private fun factorStamp(user: FirebaseUser): String = user.multiFactor.enrolledFactors
+        .filterIsInstance<TotpMultiFactorInfo>().map { it.uid }.sorted().joinToString("|")
 
     /** Signs out of Firebase and clears Credential Manager's provider state. */
     suspend fun signOut() {

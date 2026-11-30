@@ -32,8 +32,8 @@ android {
         applicationId = "com.tldr.workspace"
         minSdk = 28
         targetSdk = 37
-        versionCode = 25
-        versionName = "0.3.13"
+        versionCode = 30
+        versionName = "0.3.18"
         resValue("string", "context_version", requireNotNull(versionName))
         resValue("string", "context_google_web_client_id", contextWebClientId)
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -42,6 +42,17 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
     }
 
     buildFeatures {

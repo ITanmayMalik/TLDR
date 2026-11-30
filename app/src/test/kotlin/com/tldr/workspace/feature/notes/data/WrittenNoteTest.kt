@@ -2,6 +2,7 @@ package com.tldr.workspace.feature.notes.data
 
 import com.tldr.workspace.core.workspace.Transaction
 import com.tldr.workspace.feature.projects.data.createProject
+import java.time.Instant
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,5 +62,28 @@ internal class WrittenNoteTest {
             transaction.saveWrittenNote(projectId, null, " \n ", "", "Tanmay")
         }
         assertTrue(projects.getJSONObject(0).readNotes().isEmpty())
+    }
+
+    /** Preserves comment/reply authors, timestamps, and resolved metadata across reads. */
+    @Test
+    fun retainsCommentAndReplyAttributionAndResolution() {
+        val commentTime = Instant.parse("2026-11-29T12:00:00Z")
+        val replyTime = Instant.parse("2026-11-29T12:05:00Z")
+        val resolvedTime = Instant.parse("2026-11-29T12:10:00Z")
+        val id = transaction.saveNote(projectId, null, "Spec", "Check this line", addedBy = "Alex")
+        transaction.comment(projectId, id, "Check this line", 0, 5, "Needs review", author = "Tanmay", createdAt = commentTime)
+        val commentId = projects.getJSONObject(0).readNotes().single().comments.single().id
+        transaction.replyToComment(projectId, id, commentId, "Updated it", author = "Alex", createdAt = replyTime)
+        transaction.setCommentResolved(projectId, id, commentId, true, resolvedBy = "Tanmay", resolvedAt = resolvedTime)
+
+        val comment = projects.getJSONObject(0).readNotes().single().comments.single()
+        assertEquals("Tanmay", comment.author)
+        assertEquals(commentTime, comment.createdAt)
+        assertEquals("Updated it", comment.replies.single().message)
+        assertEquals("Alex", comment.replies.single().author)
+        assertEquals(replyTime, comment.replies.single().createdAt)
+        assertTrue(comment.resolved)
+        assertEquals("Tanmay", comment.resolvedBy)
+        assertEquals(resolvedTime, comment.resolvedAt)
     }
 }

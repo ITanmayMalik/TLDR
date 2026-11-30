@@ -1,6 +1,6 @@
 package com.tldr.workspace.feature.vault.data
 
-internal enum class SecretEnvironment { Development, Staging, Production }
+internal enum class SecretEnvironment(val label: String) { Development("Dev"), Production("Prod") }
 internal data class Secret(
     val id: String,
     val label: String,

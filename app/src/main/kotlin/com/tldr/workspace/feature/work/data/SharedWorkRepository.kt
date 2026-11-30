@@ -36,7 +36,10 @@ internal class SharedWorkRepository {
                     if (item.getString("type") == "Bug") WorkType.Bug else WorkType.Task,
                     WorkStatus.entries.firstOrNull { it.storedValue == item.getString("status") } ?: WorkStatus.NotStarted,
                     item.getString("sprintId")?.ifBlank { null },
-                    details = IssueDetails(assigneeUid = item.getString("assigneeUid").orEmpty()),
+                    details = IssueDetails(
+                        assigneeUid = item.getString("assigneeUid").orEmpty(),
+                        completedOn = item.getLong("completedOn")?.let(LocalDate::ofEpochDay),
+                    ),
                     storyPoints = storyPoints(item.get(STORY_POINTS)),
                 )
             }, documents.lastOrNull()?.takeIf { documents.size.toLong() == PAGE_SIZE })
@@ -154,7 +157,15 @@ internal class SharedWorkRepository {
      * @param status Destination status.
      */
     suspend fun status(spaceId: String, id: String, status: WorkStatus) {
-        updatePointScope(spaceId, id, "status", status.storedValue)
+        updatePointScope(spaceId, id, "status", status.storedValue) { current ->
+            when {
+                status == WorkStatus.Done && current["completedOn"] == null ->
+                    mapOf("completedOn" to LocalDate.now().toEpochDay())
+                current["status"] == WorkStatus.Done.storedValue && status != WorkStatus.Done && current["completedOn"] != null ->
+                    mapOf("completedOn" to null)
+                else -> emptyMap()
+            }
+        }
     }
 
     /**
@@ -179,20 +190,37 @@ internal class SharedWorkRepository {
     }
 
     /**
+     * Updates or clears the completion date of a shared issue.
+     * @param spaceId Shared project ID.
+     * @param id Issue ID.
+     * @param date Completion calendar date, or null to clear.
+     */
+    suspend fun setCompletedOn(spaceId: String, id: String, date: LocalDate?) {
+        collection(spaceId, "workIssues").document(id).update("completedOn", date?.toEpochDay()).await()
+    }
+
+    /**
      * Applies a change against the current issue and appends any required event in the same transaction.
      * @param spaceId Shared project ID.
      * @param id Issue ID.
      * @param field Status, sprint assignment, or estimate field.
      * @param value New stored value.
+     * @param extraChanges Additional fields derived from the prior issue snapshot.
      */
-    private suspend fun updatePointScope(spaceId: String, id: String, field: String, value: Any?) {
+    private suspend fun updatePointScope(
+        spaceId: String,
+        id: String,
+        field: String,
+        value: Any?,
+        extraChanges: (Map<String, Any?>) -> Map<String, Any?> = { emptyMap() },
+    ) {
         val reference = collection(spaceId, "workIssues").document(id)
         val eventId = UUID.randomUUID().toString()
         database.runTransaction { transaction ->
             val current = checkNotNull(transaction.get(reference).data)
             check(current["deleted"] == false)
             if (current[field] != value) {
-                val changes = mapOf(field to value)
+                val changes = mapOf(field to value) + extraChanges(current)
                 val event = recordPointEvent(transaction, spaceId, eventId, id, current.pointScope(), (current + changes).pointScope())
                 transaction.update(reference, changes + event)
             }
